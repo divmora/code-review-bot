@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM --platform=$BUILDPLATFORM golang:1.27-bookworm AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27-trixie AS builder
 ARG TARGETOS
 ARG TARGETARCH
 ARG VERSION=0.0.0-dev
@@ -12,7 +12,9 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} \
     -o /out/codereview ./cmd/codereview
 
 # git is needed for `review --local`; ca-certificates for HTTPS to providers.
-FROM debian:bookworm-slim
+# Ubuntu, not Debian: Ubuntu ships security fixes for git that Debian stable
+# lacks (e.g. CVE-2026-105437, unfixed in bookworm and trixie as of 2026-12).
+FROM ubuntu:26.04
 ARG VERSION=0.0.0-dev
 LABEL org.opencontainers.image.title="code-review-bot" \
       org.opencontainers.image.description="AI code review for GitHub and GitLab with any LLM provider" \
