@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.1](https://github.com/divmora/code-review-bot/compare/v0.9.0...v0.9.1) (2026-12-11)
+
+
+### Bug Fixes
+
+* **docker:** use Ubuntu 26.04 runtime for a patched git (CVE-2026-105437) ([#64](https://github.com/divmora/code-review-bot/issues/64)) ([1a9d252](https://github.com/divmora/code-review-bot/commit/1a9d2523dbb8c3873907258a9d6b17be069a69cf))
+
 ## [0.9.0](https://github.com/divmora/code-review-bot/compare/v0.8.0...v0.9.0) (2026-11-25)
 
 
