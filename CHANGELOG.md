@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.0](https://github.com/divmora/code-review-bot/compare/v0.10.0...v0.11.0) (2026-12-12)
+
+
+### Features
+
+* **review:** report each finding's verifier verdict and comment link ([#75](https://github.com/divmora/code-review-bot/issues/75)) ([d29471b](https://github.com/divmora/code-review-bot/commit/d29471ba55f099b546b64c03d62fa45809184ebd))
+
 ## [0.10.0](https://github.com/divmora/code-review-bot/compare/v0.9.0...v0.10.0) (2026-12-12)
 
 
