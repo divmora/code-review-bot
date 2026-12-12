@@ -1,0 +1,267 @@
+package eval
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/divmora/code-review-bot/internal/config"
+	"github.com/divmora/code-review-bot/internal/llm"
+	"github.com/divmora/code-review-bot/internal/review"
+)
+
+var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
+
+func builtinCases(t *testing.T) []*Case {
+	t.Helper()
+	cases, err := Load(Builtin(), "builtin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cases
+}
+
+// The bundled benchmark loads, and its known issues sit on added lines
+// (Load checks that), across several languages with clean diffs too.
+func TestBuiltinBenchmark(t *testing.T) {
+	cases := builtinCases(t)
+	langs := map[string]bool{}
+	clean := 0
+	for _, c := range cases {
+		langs[c.Language] = true
+		if c.Clean() {
+			clean++
+		}
+		for _, f := range c.Files {
+			if _, ok := c.Full[f.Path]; !ok {
+				t.Errorf("%s: no files/%s for context", c.Name, f.Path)
+			}
+		}
+	}
+	if len(cases) < 10 || len(langs) < 4 || clean < 3 {
+		t.Fatalf("benchmark too small: %d cases, %d languages, %d clean", len(cases), len(langs), clean)
+	}
+}
+
+func writeCase(t *testing.T, dir, yaml, patch string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "case.yaml"), []byte(yaml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "diff.patch"), []byte(patch), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+const patch = `diff --git a/a.go b/a.go
+--- a/a.go
++++ b/a.go
+@@ -1,3 +1,5 @@
+ package a
++var x = 1
++var y = 2
+ func f() {}
+ func g() {}
+`
+
+func TestLoadDirValidates(t *testing.T) {
+	for name, tc := range map[string]struct{ yaml, err string }{
+		"ok":           {"title: t\nexpect:\n  - id: x\n    path: a.go\n    start_line: 2\n    categories: [Bug]\n", ""},
+		"unknown key":  {"title: t\nexpected: []\n", "field expected not found"},
+		"no title":     {"expect: []\n", "title is required"},
+		"not added":    {"title: t\nexpect:\n  - id: x\n    path: a.go\n    start_line: 1\n", "not added by the diff"},
+		"other file":   {"title: t\nexpect:\n  - id: x\n    path: b.go\n    start_line: 2\n", "not in diff.patch"},
+		"bad category": {"title: t\nexpect:\n  - id: x\n    path: a.go\n    start_line: 2\n    categories: [typo]\n", "unknown category"},
+		"dup id":       {"title: t\nexpect:\n  - id: x\n    path: a.go\n    start_line: 2\nacceptable:\n  - id: x\n    path: a.go\n    start_line: 3\n", "duplicate id"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeCase(t, filepath.Join(dir, "mine", "one"), tc.yaml, patch)
+			cases, err := LoadDir(dir)
+			if tc.err == "" {
+				if err != nil || len(cases) != 1 || cases[0].Name != "mine/one" || cases[0].Expect[0].Categories[0] != "bug" {
+					t.Fatalf("cases %+v, err %v", cases, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.err) {
+				t.Fatalf("err = %v, want %q", err, tc.err)
+			}
+		})
+	}
+}
+
+func fd(path string, start, end int, cat string) review.Finding {
+	return review.Finding{Path: path, StartLine: start, EndLine: end, Category: cat, Severity: review.Major, Title: fmt.Sprintf("%s:%d", path, start)}
+}
+
+func TestScoreFindings(t *testing.T) {
+	c := &Case{
+		Expect: []Issue{
+			{ID: "a", Path: "x.go", StartLine: 10, EndLine: 12, Categories: []string{"bug"}},
+			{ID: "b", Path: "x.go", StartLine: 20, Categories: []string{"security", "bug"}},
+			{ID: "c", Path: "y.go", StartLine: 5},
+		},
+		Acceptable: []Issue{{ID: "ok", Path: "x.go", StartLine: 40}},
+	}
+	s := ScoreFindings(c, []review.Finding{
+		fd("x.go", 14, 15, "bug"),             // within slack of a, also b? no: b is at 20
+		fd("x.go", 11, 11, "bug"),             // duplicate on a (or takes a, pushing the first to... nothing else)
+		fd("x.go", 21, 21, "maintainability"), // on b's lines, wrong category
+		fd("x.go", 40, 40, "style"),           // acceptable
+		fd("z.go", 1, 1, "bug"),               // unrelated
+	}, 3)
+	if strings.Join(s.Found, ",") != "a" || strings.Join(s.Missed, ",") != "b,c" {
+		t.Fatalf("found %v missed %v", s.Found, s.Missed)
+	}
+	if s.TruePositives != 1 || s.Duplicates != 1 || s.Acceptable != 1 || len(s.FalsePositives) != 2 || s.WrongCategory != 1 {
+		t.Fatalf("score %+v", s)
+	}
+
+	// One finding that could match two issues must not starve the issue
+	// only another finding can cover: a matching, not first-come.
+	c2 := &Case{Expect: []Issue{
+		{ID: "p", Path: "x.go", StartLine: 10},
+		{ID: "q", Path: "x.go", StartLine: 14},
+	}}
+	s = ScoreFindings(c2, []review.Finding{fd("x.go", 11, 13, "bug"), fd("x.go", 9, 9, "bug")}, 1)
+	if len(s.Found) != 2 || s.TruePositives != 2 || len(s.FalsePositives) != 0 {
+		t.Fatalf("matching: %+v", s)
+	}
+}
+
+// oracle answers review requests with each expected issue of the files in
+// the prompt, plus one false positive on the clean Python case, and fails
+// one request with non-JSON output.
+type oracle struct {
+	issues  map[string][]Issue
+	noisy   string // path that gets a false positive
+	failOn  string // path whose review returns broken JSON
+	calls   atomic.Int64
+	pathsRe *regexp.Regexp
+}
+
+func (o *oracle) Name() string           { return "fake:oracle" }
+func (o *oracle) StructuredMode() string { return "forced_tool" }
+
+func (o *oracle) Complete(_ context.Context, req llm.Request) (*llm.Response, error) {
+	o.calls.Add(1)
+	type comment struct {
+		Path       string  `json:"path"`
+		StartLine  int     `json:"start_line"`
+		EndLine    int     `json:"end_line"`
+		Severity   string  `json:"severity"`
+		Category   string  `json:"category"`
+		Title      string  `json:"title"`
+		Body       string  `json:"body"`
+		Confidence float64 `json:"confidence"`
+	}
+	var out struct {
+		Files    []any     `json:"files"`
+		Comments []comment `json:"comments"`
+	}
+	out.Files, out.Comments = []any{}, []comment{}
+	for _, m := range o.pathsRe.FindAllStringSubmatch(req.Messages[0].Content, -1) {
+		p := m[1]
+		if p == o.failOn {
+			return &llm.Response{Text: "sorry", JSON: json.RawMessage(`"not an object"`)}, nil
+		}
+		for _, is := range o.issues[p] {
+			cat := "bug"
+			if len(is.Categories) > 0 {
+				cat = is.Categories[0]
+			}
+			out.Comments = append(out.Comments, comment{p, is.StartLine, is.end(), "major", cat, is.ID, is.Note, 0.9})
+		}
+		if p == o.noisy {
+			out.Comments = append(out.Comments, comment{p, 13, 13, "minor", "maintainability", "speculative", "x", 0.8})
+		}
+	}
+	raw, _ := json.Marshal(out)
+	return &llm.Response{JSON: raw, Usage: llm.Usage{InputTokens: 100, OutputTokens: 10}}, nil
+}
+
+func TestRunScoresModels(t *testing.T) {
+	cases := builtinCases(t)
+	o := &oracle{issues: map[string][]Issue{}, noisy: "app/text.py", failOn: "src/tickets.ts", pathsRe: regexp.MustCompile(`<file path="([^"]+)"`)}
+	expected := 0
+	for _, c := range cases {
+		for _, is := range c.Expect {
+			o.issues[is.Path] = append(o.issues[is.Path], is)
+			expected++
+		}
+	}
+	rc, _ := config.ParseRepoConfig(nil, config.RepoConfig{})
+	off := false
+	limits := config.Review{Concurrency: 2, BatchTokens: 40000, MaxFiles: 100, FullFileMaxLines: 800, Verify: &off}
+	rep, err := Run(context.Background(), []Model{{Name: "fake:oracle", Review: o}}, cases,
+		Options{Limits: limits, Repo: rc, LineSlack: 3, Concurrency: 3, Logger: quiet})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := rep.Models[0]
+	// Every expected issue but the one in the failed case is found.
+	if m.Expected != expected || m.Found != expected-1 || m.FailedRuns != 1 || m.JSONFailures != 1 {
+		t.Fatalf("model %+v", m)
+	}
+	if m.FalsePositives != 1 || m.CleanFalsePositives != 1 || m.CleanRuns != 3 {
+		t.Fatalf("false positives: %+v", m)
+	}
+	if m.StructuredOutput != "forced_tool" || m.Calls != int(o.calls.Load()) || m.InputTokens == 0 {
+		t.Fatalf("model %+v", m)
+	}
+	wantRecall := float64(expected-1) / float64(expected)
+	if d := m.Recall - wantRecall; d > 0.001 || d < -0.001 || m.Precision != round3(float64(expected-1)/float64(expected)) {
+		t.Fatalf("recall %v (want %v) precision %v", m.Recall, wantRecall, m.Precision)
+	}
+
+	// The reports render, and JSON round-trips into the markdown table.
+	var text, js, md bytes.Buffer
+	if err := WriteText(&text, rep); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"fake:oracle", "typescript/inverted-null-check: failed", "false positive: app/text.py:13-13"} {
+		if !strings.Contains(text.String(), want) {
+			t.Errorf("text report lacks %q:\n%s", want, text.String())
+		}
+	}
+	if err := WriteJSON(&js, rep); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(t.TempDir(), "r.json")
+	if err := os.WriteFile(p, js.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	back, err := ReadReport(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteMarkdown(&md, back, back); err != nil {
+		t.Fatal(err)
+	}
+	if rows := strings.Count(md.String(), "| `fake:oracle` | forced_tool |"); rows != 2 {
+		t.Fatalf("markdown:\n%s", md.String())
+	}
+}
+
+func TestStructuredModeThroughWrappers(t *testing.T) {
+	c := llm.WithRetry(&oracle{}, 1, quiet)
+	if got := llm.StructuredMode(c); got != "forced_tool" {
+		t.Fatalf("StructuredMode = %q", got)
+	}
+	if got := llm.StructuredMode(&counting{Client: c}); got != "forced_tool" {
+		t.Fatalf("counting StructuredMode = %q", got)
+	}
+}

@@ -1,0 +1,10 @@
+title: "Show the assignee name on tickets"
+description: |
+  Displays the assignee, or "Unassigned".
+language: typescript
+expect:
+  - id: inverted
+    path: src/tickets.ts
+    start_line: 13
+    categories: [bug, reliability]
+    note: "The condition is inverted: it dereferences assignee exactly when it is null (TypeError) and shows \"Unassigned\" for assigned tickets."

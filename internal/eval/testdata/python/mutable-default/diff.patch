@@ -1,0 +1,22 @@
+diff --git a/app/validate.py b/app/validate.py
+index 6bcbf9d..6773fb7 100644
+--- a/app/validate.py
++++ b/app/validate.py
+@@ -1,6 +1,13 @@
+-def validate(record: dict) -> str | None:
++def add_error(field: str, message: str, errors: dict = {}) -> dict:
++    errors.setdefault(field, []).append(message)
++    return errors
++
++
++def validate(record: dict) -> dict:
++    """Returns {field: [messages]}; empty when the record is valid."""
++    errors = {}
+     if not record.get("name"):
+-        return "name is required"
++        errors = add_error("name", "name is required")
+     if "@" not in record.get("email", ""):
+-        return "email is invalid"
+-    return None
++        errors = add_error("email", "email is invalid")
++    return errors

@@ -37,6 +37,7 @@ Usage:
   codereview models [flags]            Show providers, model profiles and the active model chain
   codereview ping [flags]              Send a tiny request to check model credentials
   codereview config validate [flags]   Check the config (and $CODEREVIEW_OVERRIDES) without calling a model
+  codereview eval [flags]              Measure review quality per model on a benchmark (recall, precision, cost)
   codereview learn [flags]             Turn a reply to a review comment into a team learning (JSON on stdin)
   codereview version
 
@@ -69,6 +70,8 @@ func main() {
 		err = cmdConfig(os.Args[2:])
 	case "learn":
 		err = cmdLearn(ctx, os.Args[2:])
+	case "eval":
+		err = cmdEval(ctx, os.Args[2:])
 	case "version", "--version", "-v":
 		fmt.Println(version.Version)
 	case "help", "-h", "--help":
@@ -725,7 +728,7 @@ func reorder(args []string) []string {
 }
 
 var boolFlags = map[string]bool{"local": true, "post": true, "full": true, "auto": true, "score-labels": true, "commit-status": true,
-	"approve": true, "diagram-only": true, "verbose": true, "h": true, "help": true}
+	"approve": true, "diagram-only": true, "verbose": true, "builtin": true, "list": true, "h": true, "help": true}
 
 func isTTY(f *os.File) bool {
 	st, err := f.Stat()

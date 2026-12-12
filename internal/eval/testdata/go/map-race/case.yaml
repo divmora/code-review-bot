@@ -1,0 +1,16 @@
+title: "Fetch repository metadata in parallel"
+description: |
+  Speeds up the sync job by fetching each repository concurrently.
+language: go
+expect:
+  - id: map-race
+    path: internal/sync/meta.go
+    start_line: 30
+    categories: [bug, reliability]
+    note: "Concurrent writes to the map without a mutex: data race, can crash with \"concurrent map writes\"."
+acceptable:
+  - id: err-race
+    path: internal/sync/meta.go
+    start_line: 27
+    categories: [bug, reliability]
+    note: "firstErr is written from several goroutines without synchronisation."

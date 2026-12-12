@@ -229,6 +229,10 @@ type Engine struct {
 	VerifyLLM llm.Client
 	Limits    config.Review
 	Logger    *slog.Logger
+	// FindingsOnly skips the walkthrough call (and the diagram and labels,
+	// which build on it): review, verification and filters only. Used by
+	// codereview eval, which scores findings and nothing else.
+	FindingsOnly bool
 }
 
 type unit struct {
@@ -440,9 +444,11 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 	}
 	e.rankAndCap(res, in, kept)
 	e.reconcile(res, in)
-	e.walkthrough(ctx, res, in, files)
-	e.diagram(ctx, res, in)
-	e.labels(ctx, res, in)
+	if !e.FindingsOnly {
+		e.walkthrough(ctx, res, in, files)
+		e.diagram(ctx, res, in)
+		e.labels(ctx, res, in)
+	}
 	for _, u := range []llm.Usage{res.DiagramUsage, res.LabelsUsage} {
 		res.Usage.InputTokens += u.InputTokens
 		res.Usage.OutputTokens += u.OutputTokens

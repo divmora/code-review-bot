@@ -99,6 +99,9 @@ func newOpenAI(name string, spec openAICompat, cfg ModelConfig) (*openAIClient, 
 
 func (c *openAIClient) Name() string { return c.provider + ":" + c.cfg.Model }
 
+// StructuredMode implements StructuredReporter.
+func (c *openAIClient) StructuredMode() string { return c.spec.structured }
+
 type oaMessage struct {
 	Role    string `json:"role"`
 	Content string `json:"content"`

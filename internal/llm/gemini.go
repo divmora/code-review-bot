@@ -39,6 +39,9 @@ func newGemini(cfg ModelConfig) (*geminiClient, error) {
 
 func (c *geminiClient) Name() string { return "gemini:" + c.cfg.Model }
 
+// StructuredMode implements StructuredReporter.
+func (c *geminiClient) StructuredMode() string { return "json_schema" }
+
 type geminiPart struct {
 	Text    string `json:"text,omitempty"`
 	Thought bool   `json:"thought,omitempty"`

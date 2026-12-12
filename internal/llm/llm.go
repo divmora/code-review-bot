@@ -72,6 +72,23 @@ type Client interface {
 	Complete(ctx context.Context, req Request) (*Response, error)
 }
 
+// StructuredReporter is implemented by clients that can tell how they ask
+// for JSON output: "json_schema", "json_object", "forced_tool" or
+// "prompt" (schema in the prompt, JSON parsed from the text). Bedrock
+// starts with forced_tool and switches to prompt when a model rejects it,
+// so the answer can change after the first request.
+type StructuredReporter interface {
+	StructuredMode() string
+}
+
+// StructuredMode returns c's structured-output mode, or "" when unknown.
+func StructuredMode(c Client) string {
+	if r, ok := c.(StructuredReporter); ok {
+		return r.StructuredMode()
+	}
+	return ""
+}
+
 // APIError is an HTTP-level failure from a provider.
 type APIError struct {
 	Provider   string

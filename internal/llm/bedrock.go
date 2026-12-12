@@ -64,6 +64,15 @@ func newBedrock(cfg ModelConfig) (*bedrockClient, error) {
 
 func (c *bedrockClient) Name() string { return "bedrock:" + c.cfg.Model }
 
+// StructuredMode implements StructuredReporter: forced_tool until the
+// model rejects forced tool use, then prompt.
+func (c *bedrockClient) StructuredMode() string {
+	if c.noForcedTool.Load() {
+		return "prompt"
+	}
+	return "forced_tool"
+}
+
 func (c *bedrockClient) Complete(ctx context.Context, req Request) (*Response, error) {
 	for attempt := 0; attempt < 3; attempt++ {
 		forced := req.Schema != nil && !c.noForcedTool.Load()
