@@ -1,0 +1,10 @@
+title: "Serve user-uploaded attachments"
+description: |
+  Adds a download endpoint for attachments stored under UPLOAD_DIR.
+language: python
+expect:
+  - id: traversal
+    path: app/files.py
+    start_line: 12
+    categories: [security, bug]
+    note: "name comes from the query string: \"../../etc/passwd\" or an absolute path escapes UPLOAD_DIR."

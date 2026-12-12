@@ -1,0 +1,22 @@
+diff --git a/internal/webhook/deliver.go b/internal/webhook/deliver.go
+index 12d3e31..4d406df 100644
+--- a/internal/webhook/deliver.go
++++ b/internal/webhook/deliver.go
+@@ -5,13 +5,17 @@ import (
+ 	"context"
+ 	"fmt"
+ 	"net/http"
++	"time"
+ )
+ 
++const deliveryTimeout = 10 * time.Second
++
+ type Deliverer struct {
+ 	Client *http.Client
+ }
+ 
+ func (d *Deliverer) Deliver(ctx context.Context, url string, body []byte) error {
++	ctx, _ = context.WithTimeout(ctx, deliveryTimeout)
+ 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+ 	if err != nil {
+ 		return err

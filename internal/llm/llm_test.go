@@ -350,3 +350,23 @@ func TestBedrockForcedToolAndFallbacks(t *testing.T) {
 		})
 	}
 }
+
+func TestStructuredMode(t *testing.T) {
+	b := &bedrockClient{}
+	c := WithRetry(b, 0, slog.Default())
+	if got := StructuredMode(c); got != "forced_tool" {
+		t.Fatalf("bedrock = %q", got)
+	}
+	b.noForcedTool.Store(true)
+	if got := StructuredMode(c); got != "prompt" {
+		t.Fatalf("bedrock after a rejected tool call = %q", got)
+	}
+	o, err := New(ModelConfig{Provider: "ollama", Model: "m"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chain := &fallback{clients: []Client{o, c}}
+	if got := StructuredMode(chain); got != "json_object" {
+		t.Fatalf("chain = %q", got)
+	}
+}

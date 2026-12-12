@@ -118,6 +118,8 @@ models:
 
 Every response is also parsed leniently (fenced or prose-wrapped JSON), so weaker models still work. `codereview models` prints the active chain; `codereview ping` tests every model in it.
 
+**Which model reviews best?** `codereview eval --models <a>,<b>` runs the review pipeline (nothing is posted) over a bundled benchmark of diffs with known bugs and clean diffs, and reports recall, precision, false positives, tokens, latency and structured-output failures per model. Add cases from your own repositories with `--cases DIR`, and run it before and after a prompt or model change. Results and the case format are in [docs/tested-models.md](docs/tested-models.md).
+
 **Adding a provider** means implementing `llm.Client` (`Name`, `Complete`) and calling `llm.Register("name", factory)`. See [`internal/llm`](internal/llm).
 
 ## Run in CI
@@ -377,6 +379,7 @@ Set it in `.codereview.yaml` or with `--profile`. The profile also sets the defa
 | `ask URL "question"` | Answer a question about a PR (`--post` to reply on it) |
 | `models` | List providers, profiles and the active chain |
 | `ping` | Test each model in the chain |
+| `eval` | Measure review quality per model on a benchmark of known bugs: recall, precision, tokens, latency, JSON failures. Flags: `--models`, `--cases`, `--case`, `--builtin`, `--runs`, `--profile`, `--verify-model`, `--line-slack`, `--concurrency`, `--format text\|markdown\|json`, `--output`, `--from`, `--list`. See [docs/tested-models.md](docs/tested-models.md) |
 | `learn` | Turn a reply to a review comment into a team learning (JSON on stdin) |
 | `config validate` | Check the config strictly (unknown keys, providers, model chain, verify model) and `CODEREVIEW_OVERRIDES`; `--format json` for programs |
 | `version` | Print version |

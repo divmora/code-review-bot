@@ -1,0 +1,10 @@
+title: "Add a timeout to webhook delivery"
+description: |
+  Each webhook delivery now has a 10s timeout so a slow receiver cannot block the worker.
+language: go
+expect:
+  - id: cancel-leak
+    path: internal/webhook/deliver.go
+    start_line: 18
+    categories: [bug, reliability, performance]
+    note: "The cancel func is discarded, so the timer and context leak until the timeout fires (go vet lostcancel)."

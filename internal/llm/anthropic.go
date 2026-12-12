@@ -40,6 +40,9 @@ func newAnthropic(cfg ModelConfig) (*anthropicClient, error) {
 
 func (c *anthropicClient) Name() string { return "anthropic:" + c.cfg.Model }
 
+// StructuredMode implements StructuredReporter.
+func (c *anthropicClient) StructuredMode() string { return "forced_tool" }
+
 type anthropicResponse struct {
 	Model      string `json:"model"`
 	StopReason string `json:"stop_reason"`

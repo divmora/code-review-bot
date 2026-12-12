@@ -1,0 +1,16 @@
+title: "Read the pricing table from a CSV file"
+description: |
+  Loads prices at startup from the path in PRICES_CSV.
+language: java
+expect:
+  - id: leak
+    path: src/main/java/com/example/billing/Prices.java
+    start_line: 14
+    categories: [bug, reliability, performance]
+    note: "The reader is never closed (and leaks on any exception): use try-with-resources."
+acceptable:
+  - id: parse
+    path: src/main/java/com/example/billing/Prices.java
+    start_line: 18
+    categories: [bug, reliability]
+    note: "A blank or malformed line throws ArrayIndexOutOfBounds/NumberFormatException with no context."

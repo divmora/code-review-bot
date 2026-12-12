@@ -1,0 +1,15 @@
+diff --git a/src/tickets.ts b/src/tickets.ts
+index adb9105..aba6ee5 100644
+--- a/src/tickets.ts
++++ b/src/tickets.ts
+@@ -8,3 +8,10 @@ export interface Ticket {
+   title: string;
+   assignee?: User | null;
+ }
++
++export function assigneeLabel(t: Ticket): string {
++  if (t.assignee == null) {
++    return t.assignee.name;
++  }
++  return "Unassigned";
++}

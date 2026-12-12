@@ -6,7 +6,7 @@ Guidance for AI coding agents and contributors. Org-wide rules live in
 ## Layout
 
 ```
-cmd/codereview/   CLI: review (one PR per run), ask, learn, models, ping, config validate, version
+cmd/codereview/   CLI: review (one PR per run), ask, learn, eval, models, ping, config validate, version
 pkg/diff/         unified diff parser, commentable-line logic, annotated rendering
 pkg/vcs/          code hosts: GitHub (token or App), GitLab, Bitbucket Cloud, local git; bot-state
                   markers (Bitbucket gets them as Markdown link references: no HTML there)
@@ -15,6 +15,7 @@ internal/config/  engine config (models, code hosts, limits), .codereview.yaml, 
                   strict validation (config validate)
 internal/review/  engine: filtering, secret scan, batching, prompts, validation, ranking, rendering
 internal/app/     Runner: the review/ask flow
+internal/eval/    codereview eval: benchmark cases (testdata/, embedded), scoring, reports
 internal/version  build version
 examples/         config examples and CI templates (kept loadable by tests)
 action.yml        GitHub Action (composite; installs the CLI at the action ref)
@@ -75,3 +76,5 @@ databases belong in the console. Don't add a long-running server here.
 - `make test` runs everything with `-race`; tests must not need network or credentials.
 - Version lives in `internal/version` as `0.0.0-dev`, injected by GoReleaser.
 - Conventional Commits for commits and PR titles.
+- Prompt or engine changes that affect findings: run `codereview eval` before and after and put
+  both summaries in the PR (see docs/tested-models.md).

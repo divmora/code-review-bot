@@ -1,0 +1,10 @@
+title: "Skip archived accounts in the billing run"
+description: |
+  Billing should only charge active accounts.
+language: java
+expect:
+  - id: string-identity
+    path: src/main/java/com/example/billing/BillingJob.java
+    start_line: 15
+    categories: [bug, reliability]
+    note: "Strings compared with ==: identity, not equality. Statuses read from the database are not interned, so no account gets charged. Use \"ACTIVE\".equals(...)."

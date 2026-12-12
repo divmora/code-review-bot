@@ -1,0 +1,4 @@
+title: "Add a chunk helper"
+description: |
+  Adds `chunk` to split arrays into fixed-size groups, with tests.
+language: typescript

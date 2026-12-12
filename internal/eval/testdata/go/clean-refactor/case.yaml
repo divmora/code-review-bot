@@ -1,0 +1,4 @@
+title: "Extract retry backoff into a helper"
+description: |
+  Pure refactor: moves the backoff computation out of the loop so it can be tested. No behaviour change.
+language: go

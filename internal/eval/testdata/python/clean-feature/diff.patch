@@ -1,0 +1,33 @@
+diff --git a/app/text.py b/app/text.py
+index 8347cea..87f0455 100644
+--- a/app/text.py
++++ b/app/text.py
+@@ -1,2 +1,14 @@
++import re
++import unicodedata
++
++
+ def truncate(s: str, n: int) -> str:
+     return s if len(s) <= n else s[: n - 1] + "…"
++
++
++def slugify(title: str, max_len: int = 64) -> str:
++    """Lower-case ASCII words joined by hyphens, at most max_len characters."""
++    ascii_title = unicodedata.normalize("NFKD", title).encode("ascii", "ignore").decode()
++    words = re.findall(r"[a-z0-9]+", ascii_title.lower())
++    slug = "-".join(words)
++    return slug[:max_len].rstrip("-")
+diff --git a/tests/test_text.py b/tests/test_text.py
+new file mode 100644
+index 0000000..6acb7ab
+--- /dev/null
++++ b/tests/test_text.py
+@@ -0,0 +1,8 @@
++from app.text import slugify
++
++
++def test_slugify():
++    assert slugify("Hello, World!") == "hello-world"
++    assert slugify("  Crème brûlée  ") == "creme-brulee"
++    assert slugify("") == ""
++    assert slugify("a b c", max_len=3) == "a-b"

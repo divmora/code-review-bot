@@ -1,0 +1,10 @@
+title: "Collect validation errors per field"
+description: |
+  `validate` now returns every error instead of stopping at the first one.
+language: python
+expect:
+  - id: mutable-default
+    path: app/validate.py
+    start_line: 1
+    categories: [bug, reliability]
+    note: "The mutable default dict is shared across calls: errors from earlier records leak into later results."

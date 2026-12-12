@@ -1,0 +1,10 @@
+title: "Add user search by email"
+description: |
+  Adds `find_users_by_email` for the admin search box (partial matches).
+language: python
+expect:
+  - id: sqli
+    path: app/users.py
+    start_line: 11
+    categories: [security, bug]
+    note: "User input is interpolated into SQL: injection. Use a bound parameter for the LIKE pattern."

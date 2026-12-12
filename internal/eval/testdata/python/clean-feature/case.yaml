@@ -1,0 +1,4 @@
+title: "Add a slugify helper"
+description: |
+  Adds `slugify` for building URL paths from titles, with tests.
+language: python

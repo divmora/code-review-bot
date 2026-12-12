@@ -1,0 +1,69 @@
+diff --git a/internal/retry/retry.go b/internal/retry/retry.go
+index bba2957..2ec9e64 100644
+--- a/internal/retry/retry.go
++++ b/internal/retry/retry.go
+@@ -5,6 +5,11 @@ import (
+ 	"time"
+ )
+ 
++const (
++	baseDelay = 100 * time.Millisecond
++	maxDelay  = 5 * time.Second
++)
++
+ // Do calls fn until it succeeds, ctx is done or attempts run out.
+ func Do(ctx context.Context, attempts int, fn func() error) error {
+ 	var err error
+@@ -12,15 +17,20 @@ func Do(ctx context.Context, attempts int, fn func() error) error {
+ 		if err = fn(); err == nil {
+ 			return nil
+ 		}
+-		wait := time.Duration(1<<i) * 100 * time.Millisecond
+-		if wait > 5*time.Second {
+-			wait = 5 * time.Second
+-		}
+ 		select {
+ 		case <-ctx.Done():
+ 			return ctx.Err()
+-		case <-time.After(wait):
++		case <-time.After(backoff(i)):
+ 		}
+ 	}
+ 	return err
+ }
++
++// backoff is the wait after the given failed attempt (0-based): exponential
++// from baseDelay, capped at maxDelay.
++func backoff(attempt int) time.Duration {
++	if attempt >= 6 {
++		return maxDelay
++	}
++	return min(time.Duration(1<<attempt)*baseDelay, maxDelay)
++}
+diff --git a/internal/retry/retry_test.go b/internal/retry/retry_test.go
+new file mode 100644
+index 0000000..9ffdb57
+--- /dev/null
++++ b/internal/retry/retry_test.go
+@@ -0,0 +1,21 @@
++package retry
++
++import (
++	"testing"
++	"time"
++)
++
++func TestBackoff(t *testing.T) {
++	for attempt, want := range []time.Duration{
++		100 * time.Millisecond, 200 * time.Millisecond, 400 * time.Millisecond,
++		800 * time.Millisecond, 1600 * time.Millisecond, 3200 * time.Millisecond,
++		5 * time.Second, 5 * time.Second,
++	} {
++		if got := backoff(attempt); got != want {
++			t.Errorf("backoff(%d) = %v, want %v", attempt, got, want)
++		}
++	}
++	if got := backoff(100); got != maxDelay {
++		t.Errorf("backoff(100) = %v, want %v", got, maxDelay)
++	}
++}

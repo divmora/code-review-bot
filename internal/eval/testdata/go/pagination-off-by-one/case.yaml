@@ -1,0 +1,15 @@
+title: "Add pagination to the project list API"
+description: |
+  Adds `page` and `per_page` query parameters to `GET /projects`. Pages are 1-based.
+language: go
+expect:
+  - id: off-by-one
+    path: internal/api/projects.go
+    start_line: 22
+    categories: [bug, reliability]
+    note: "Pages are 1-based, so the start index must be (page-1)*perPage; page 1 skips the first page."
+  - id: slice-bounds
+    path: internal/api/projects.go
+    start_line: 27
+    categories: [bug, reliability]
+    note: "end is not clamped to len(items): the last partial page panics with slice bounds out of range."

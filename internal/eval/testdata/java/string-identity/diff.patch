@@ -1,0 +1,17 @@
+diff --git a/src/main/java/com/example/billing/BillingJob.java b/src/main/java/com/example/billing/BillingJob.java
+index ecdfa89..5645c44 100644
+--- a/src/main/java/com/example/billing/BillingJob.java
++++ b/src/main/java/com/example/billing/BillingJob.java
+@@ -12,8 +12,10 @@ public class BillingJob {
+     public int run(List<Account> accounts) {
+         int charged = 0;
+         for (Account a : accounts) {
+-            charger.charge(a);
+-            charged++;
++            if (a.getStatus() == "ACTIVE") {
++                charger.charge(a);
++                charged++;
++            }
+         }
+         return charged;
+     }

@@ -1,0 +1,10 @@
+title: "Save drafts before publishing"
+description: |
+  Publishing now saves the draft first and reports failures to the user.
+language: typescript
+expect:
+  - id: missing-await
+    path: src/publish.ts
+    start_line: 6
+    categories: [bug, reliability]
+    note: "The draft save is not awaited: publish can run before it finishes, and a failed save is an unhandled rejection the catch never sees."
