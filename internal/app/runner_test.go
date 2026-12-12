@@ -148,7 +148,7 @@ func (g *fakeGitHub) handler(t *testing.T) http.Handler {
 			}
 			g.singles = append(g.singles, body)
 			g.inline = append(g.inline, body["body"].(string))
-			_, _ = io.WriteString(w, `{}`)
+			_, _ = fmt.Fprintf(w, `{"html_url":"https://github.com/o/r/pull/7#discussion_r%d"}`, len(g.singles))
 		case r.Method == "POST" && p == "/repos/o/r/issues/7/comments":
 			g.issueNotes = append(g.issueNotes, body["body"].(string))
 			g.summary, g.summaryID = body["body"].(string), 99
@@ -288,6 +288,16 @@ func TestGitHubRejectedCommentsGoToSummary(t *testing.T) {
 	}
 	if !strings.Contains(gh.summary, "Additional comments (1)") || !strings.Contains(gh.summary, "two") {
 		t.Errorf("rejected comment should be listed in summary:\n%s", gh.summary)
+	}
+	// The posted finding links to its comment; the rejected one has none.
+	for _, f := range out.Result.Findings {
+		want := ""
+		if f.Title != "two" {
+			want = "https://github.com/o/r/pull/7#discussion_r1"
+		}
+		if f.URL != want {
+			t.Errorf("%s: url = %q, want %q", f.Title, f.URL, want)
+		}
 	}
 }
 

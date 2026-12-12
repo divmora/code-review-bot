@@ -240,6 +240,7 @@ func (e *Engine) verify(ctx context.Context, res *Result, in Input, byPath map[s
 		}
 		f := &findings[candidates[n]]
 		original := f.Severity
+		f.Verdict, f.VerdictReason = vd.Verdict, strings.TrimSpace(vd.Reason)
 		if vd.Severity != "" && vd.Verdict == "confirmed" {
 			f.Severity = ParseSeverity(vd.Severity)
 		}

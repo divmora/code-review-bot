@@ -302,18 +302,26 @@ func (b *BitbucketClient) bbContent(ref Ref, body string) map[string]string {
 
 func (b *BitbucketClient) PostInline(ctx context.Context, pr *PR, _ string, comments []Comment) ([]Comment, error) {
 	var rejected []Comment
-	for _, c := range comments {
+	for i, c := range comments {
 		body := map[string]any{
 			"content": b.bbContent(pr.Ref, c.Body),
 			"inline":  map[string]any{"path": c.Path, "to": c.Line},
 		}
-		if _, err := b.r.do(ctx, "POST", b.prPath(pr.Ref)+"/comments", body, nil); err != nil {
+		var posted struct {
+			Links struct {
+				HTML struct {
+					Href string `json:"href"`
+				} `json:"html"`
+			} `json:"links"`
+		}
+		if _, err := b.r.do(ctx, "POST", b.prPath(pr.Ref)+"/comments", body, &posted); err != nil {
 			if s := statusOf(err); s == http.StatusBadRequest || s == http.StatusUnprocessableEntity {
 				rejected = append(rejected, c)
 				continue
 			}
 			return rejected, err
 		}
+		comments[i].URL = posted.Links.HTML.Href
 	}
 	return rejected, nil
 }

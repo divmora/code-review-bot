@@ -274,7 +274,7 @@ func (g *GitLabClient) BotState(ctx context.Context, pr *PR) (*BotState, error) 
 
 func (g *GitLabClient) PostInline(ctx context.Context, pr *PR, _ string, comments []Comment) ([]Comment, error) {
 	var rejected []Comment
-	for _, c := range comments {
+	for i, c := range comments {
 		pos := map[string]any{
 			"position_type": "text",
 			"base_sha":      pr.BaseSHA,
@@ -287,13 +287,21 @@ func (g *GitLabClient) PostInline(ctx context.Context, pr *PR, _ string, comment
 		if c.OldLine > 0 {
 			pos["old_line"] = c.OldLine
 		}
-		_, err := g.r.do(ctx, "POST", g.mrPath(pr.Ref)+"/discussions", map[string]any{"body": g.sign(pr.Ref, Sanitize(c.Body)), "position": pos}, nil)
+		var d struct {
+			Notes []struct {
+				ID int64 `json:"id"`
+			} `json:"notes"`
+		}
+		_, err := g.r.do(ctx, "POST", g.mrPath(pr.Ref)+"/discussions", map[string]any{"body": g.sign(pr.Ref, Sanitize(c.Body)), "position": pos}, &d)
 		if err != nil {
 			if s := statusOf(err); s == http.StatusBadRequest || s == http.StatusUnprocessableEntity {
 				rejected = append(rejected, c)
 				continue
 			}
 			return rejected, err
+		}
+		if pr.URL != "" && len(d.Notes) > 0 && d.Notes[0].ID > 0 {
+			comments[i].URL = fmt.Sprintf("%s#note_%d", pr.URL, d.Notes[0].ID)
 		}
 	}
 	return rejected, nil

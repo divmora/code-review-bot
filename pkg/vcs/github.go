@@ -283,10 +283,14 @@ func (g *GitHubClient) PostInline(ctx context.Context, pr *PR, header string, co
 		gcs[i] = toGH(c)
 	}
 	path := fmt.Sprintf("/repos/%s/pulls/%d/reviews", repoPath(pr.Repo), pr.Number)
+	var review struct {
+		ID int64 `json:"id"`
+	}
 	_, err := g.r.do(ctx, "POST", path, map[string]any{
 		"commit_id": pr.HeadSHA, "event": "COMMENT", "body": header, "comments": gcs,
-	}, nil)
+	}, &review)
 	if err == nil {
+		g.linkReviewComments(ctx, pr, review.ID, comments)
 		return nil, nil
 	}
 	if statusOf(err) != http.StatusUnprocessableEntity {
@@ -300,15 +304,46 @@ func (g *GitHubClient) PostInline(ctx context.Context, pr *PR, header string, co
 		if gcs[i].StartLine > 0 {
 			body["start_line"], body["start_side"] = gcs[i].StartLine, "RIGHT"
 		}
-		if _, err := g.r.do(ctx, "POST", single, body, nil); err != nil {
+		var posted struct {
+			HTMLURL string `json:"html_url"`
+		}
+		if _, err := g.r.do(ctx, "POST", single, body, &posted); err != nil {
 			if statusOf(err) == http.StatusUnprocessableEntity {
 				rejected = append(rejected, c)
 				continue
 			}
 			return rejected, err
 		}
+		comments[i].URL = posted.HTMLURL
 	}
 	return rejected, nil
+}
+
+// linkReviewComments sets URL on comments from the review's posted comments,
+// matched by fingerprint. A failure only leaves the links out.
+func (g *GitHubClient) linkReviewComments(ctx context.Context, pr *PR, reviewID int64, comments []Comment) {
+	if reviewID == 0 {
+		return
+	}
+	var got []struct {
+		Body    string `json:"body"`
+		HTMLURL string `json:"html_url"`
+	}
+	path := fmt.Sprintf("/repos/%s/pulls/%d/reviews/%d/comments?per_page=100", repoPath(pr.Repo), pr.Number, reviewID)
+	if _, err := g.r.do(ctx, "GET", path, nil, &got); err != nil {
+		return
+	}
+	links := map[string]string{}
+	for _, c := range got {
+		if m := fpRe.FindStringSubmatch(c.Body); m != nil && c.HTMLURL != "" {
+			links[m[1]] = c.HTMLURL
+		}
+	}
+	for i := range comments {
+		if u, ok := links[comments[i].Fingerprint]; ok {
+			comments[i].URL = u
+		}
+	}
 }
 
 func (g *GitHubClient) UpsertSummary(ctx context.Context, pr *PR, st *BotState, body string) error {

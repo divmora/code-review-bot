@@ -365,9 +365,20 @@ func TestVerificationPass(t *testing.T) {
 	if v == nil || !v.Ran || v.Confirmed != 1 || v.FalsePositives != 0 || v.Questions != 2 || v.Added != 1 {
 		t.Errorf("verification = %+v", v)
 	}
+	verdicts := map[string]string{}
 	for _, f := range res.Findings {
 		if f.Title == "misread term" && !strings.Contains(f.Body, "A second review disputes this: direct means admin menu here") {
 			t.Errorf("disputed finding should carry the verifier's reason: %q", f.Body)
+		}
+		verdicts[f.Title] = f.Verdict + ": " + f.VerdictReason
+	}
+	// Each judged finding keeps the verdict and why (console issue 186).
+	for title, want := range map[string]string{
+		"real bug": "confirmed: ok", "misread term": "false_positive: direct means admin menu here",
+		"depends on config": "question: depends on blocked roles config", "admin accounts not covered": ": ",
+	} {
+		if verdicts[title] != want {
+			t.Errorf("verdict of %q = %q, want %q", title, verdicts[title], want)
 		}
 	}
 
