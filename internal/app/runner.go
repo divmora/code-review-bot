@@ -449,10 +449,18 @@ func (r *Runner) Review(ctx context.Context, c vcs.Client, ref vcs.Ref, opts Opt
 		for _, rc := range rejected {
 			rej[rc.Fingerprint] = true
 		}
-		for _, f := range res.Findings {
+		links := map[string]string{}
+		for _, c := range comments {
+			if c.URL != "" {
+				links[c.Fingerprint] = c.URL
+			}
+		}
+		for i, f := range res.Findings {
 			if rej[f.Fingerprint] {
 				out.Rejected = append(out.Rejected, f)
+				continue
 			}
+			res.Findings[i].URL = links[f.Fingerprint]
 		}
 		out.Posted = len(comments) - len(rejected)
 	}

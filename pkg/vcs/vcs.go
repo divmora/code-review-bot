@@ -82,6 +82,9 @@ type Comment struct {
 	Body      string
 	// Fingerprint dedupes comments across review runs.
 	Fingerprint string
+	// URL is set by PostInline, in the slice it was given, to the web link
+	// of the posted comment when the code host returns one.
+	URL string
 }
 
 // BotState is what the bot previously left on a PR.
@@ -139,7 +142,8 @@ type Client interface {
 	BotState(ctx context.Context, pr *PR) (*BotState, error)
 	// PostInline posts comments. Comments the host rejects (for example
 	// a line outside the diff) are returned so the caller can list them
-	// in the summary instead.
+	// in the summary instead. Posted comments get their link in URL
+	// (comments[i].URL) where the host returns one.
 	PostInline(ctx context.Context, pr *PR, header string, comments []Comment) (rejected []Comment, err error)
 	UpsertSummary(ctx context.Context, pr *PR, state *BotState, body string) error
 	PostComment(ctx context.Context, pr *PR, body string) error

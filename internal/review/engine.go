@@ -70,6 +70,15 @@ type Finding struct {
 	// Kind is "issue" (default) or "question" (depends on data, config or
 	// intent the code does not show; asked, not asserted).
 	Kind string `json:"kind,omitempty"`
+	// Verdict is what the verification pass said of this finding
+	// (confirmed, question, false_positive or speculative; the last two
+	// only when the finding was kept as a question), and VerdictReason why.
+	// Empty when verification did not run or did not judge it.
+	Verdict       string `json:"verdict,omitempty"`
+	VerdictReason string `json:"verdict_reason,omitempty"`
+	// URL links to the inline comment posted for this finding (empty when
+	// not posted, or when the code host did not say where it is).
+	URL string `json:"url,omitempty"`
 
 	lineText string
 	// carried is the earlier finding this one stands for (Result.Carried).
