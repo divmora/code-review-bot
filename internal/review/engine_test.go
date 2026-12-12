@@ -131,6 +131,9 @@ func TestRunValidatesAndRanks(t *testing.T) {
 	if res.Dropped != 4 {
 		t.Errorf("dropped = %d, want 4", res.Dropped)
 	}
+	if res.Profile != "balanced" {
+		t.Errorf("profile = %q, want balanced", res.Profile)
+	}
 	if res.Findings[1].Suggestion == "" || res.Findings[1].StartLine != 4 {
 		t.Errorf("multi-line suggestion lost: %+v", res.Findings[1])
 	}
