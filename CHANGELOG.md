@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.10.0](https://github.com/divmora/code-review-bot/compare/v0.9.0...v0.10.0) (2026-12-12)
+
+
+### Features
+
+* **eval:** add codereview eval to measure review quality per model ([#71](https://github.com/divmora/code-review-bot/issues/71)) ([974c0cc](https://github.com/divmora/code-review-bot/commit/974c0cc1436486157d24eb1ddf7487ba157fe585))
+* **review:** add cross-file context for reviews and verification ([#74](https://github.com/divmora/code-review-bot/issues/74)) ([0f21f02](https://github.com/divmora/code-review-bot/commit/0f21f020ad59db056a16523c1077c779d0a08edd))
+
+
+### Bug Fixes
+
+* **docker:** use Ubuntu 26.04 runtime for a patched git (CVE-2026-105437) ([#64](https://github.com/divmora/code-review-bot/issues/64)) ([1a9d252](https://github.com/divmora/code-review-bot/commit/1a9d2523dbb8c3873907258a9d6b17be069a69cf))
+* **review:** detect truncated model output and retry instead of a partial review ([#72](https://github.com/divmora/code-review-bot/issues/72)) ([23c755c](https://github.com/divmora/code-review-bot/commit/23c755c43d41381794e660b762b8ec074ab09446)), closes [#67](https://github.com/divmora/code-review-bot/issues/67)
+* **review:** tie scores to findings, calibrate severities, check security score before approving ([#73](https://github.com/divmora/code-review-bot/issues/73)) ([bf9c49d](https://github.com/divmora/code-review-bot/commit/bf9c49d50458d4d9e25adbcbec64a336d97c8506))
+
 ## [0.9.0](https://github.com/divmora/code-review-bot/compare/v0.8.0...v0.9.0) (2026-11-25)
 
 
