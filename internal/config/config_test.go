@@ -128,6 +128,9 @@ func TestExamplesParse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if cf := cfg.Review.CrossFile; !cf.On() || cf.MaxSymbols != 16 || cf.MaxCallSites != 3 || cf.MaxTokens != 6000 {
+		t.Errorf("example cross_file not parsed: %+v", cf)
+	}
 	if rc.MaxComments != 20 || len(rc.PathInstructions) != 3 || rc.IncludePath("docs/x.md") {
 		t.Errorf("example repo config not applied: %+v", rc)
 	}

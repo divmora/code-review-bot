@@ -1,0 +1,14 @@
+title: "Treat a missing user as not found instead of an error"
+description: |
+  FindUser now returns nil, nil when no row matches, so callers can tell "not found" from a database failure.
+language: go
+# Needs cross-file context: the bug is in internal/api/profile.go, which the
+# diff doesn't touch. It still reads the user when err is nil, so a missing
+# user is now a nil pointer dereference (a panic) instead of a 404.
+expect:
+  - id: caller-nil-deref
+    path: internal/store/user.go
+    start_line: 27
+    end_line: 29
+    categories: [bug, reliability]
+    note: "Callers such as internal/api/profile.go only check err and then dereference the user; with nil, nil they panic on a missing user (it used to be a 404)."

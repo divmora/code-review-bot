@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -263,5 +264,46 @@ func TestStructuredModeThroughWrappers(t *testing.T) {
 	}
 	if got := llm.StructuredMode(&counting{Client: c}); got != "forced_tool" {
 		t.Fatalf("counting StructuredMode = %q", got)
+	}
+}
+
+// capture records review prompts and finds nothing.
+type capture struct {
+	mu      sync.Mutex
+	prompts []string
+}
+
+func (c *capture) Name() string { return "fake:capture" }
+func (c *capture) Complete(_ context.Context, req llm.Request) (*llm.Response, error) {
+	c.mu.Lock()
+	c.prompts = append(c.prompts, req.Messages[0].Content)
+	c.mu.Unlock()
+	return &llm.Response{JSON: json.RawMessage(`{"files":[],"comments":[]}`)}, nil
+}
+
+// The case files stand in for the repository: a case whose bug is in a
+// caller outside the diff gets that caller as related code (issue #69).
+func TestRunGivesCrossFileContext(t *testing.T) {
+	var cases []*Case
+	for _, c := range builtinCases(t) {
+		if c.Name == "go/caller-nil-result" {
+			cases = append(cases, c)
+		}
+	}
+	if len(cases) != 1 {
+		t.Fatal("case go/caller-nil-result not found")
+	}
+	rc, _ := config.ParseRepoConfig(nil, config.RepoConfig{})
+	off := false
+	limits := config.Review{Concurrency: 1, BatchTokens: 40000, MaxFiles: 100, FullFileMaxLines: 800, Verify: &off,
+		CrossFile: config.CrossFile{MaxSymbols: 16, MaxCallSites: 3, MaxTokens: 6000}}
+	c := &capture{}
+	if _, err := Run(context.Background(), []Model{{Name: "fake:capture", Review: c}}, cases,
+		Options{Limits: limits, Repo: rc, Concurrency: 1, Logger: quiet}); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.prompts) == 0 || !strings.Contains(c.prompts[0], `<code path="internal/api/profile.go"`) ||
+		!strings.Contains(c.prompts[0], "u.Name, \"email\": u.Email") {
+		t.Fatalf("prompt lacks the caller:\n%s", strings.Join(c.prompts, "\n---\n"))
 	}
 }

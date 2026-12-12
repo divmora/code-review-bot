@@ -369,6 +369,9 @@ func (r *Runner) Review(ctx context.Context, c vcs.Client, ref vcs.Ref, opts Opt
 			r.Logger.Info("using repository guidelines", "files", len(in.Guidelines))
 		}
 	}
+	if r.Cfg.Review.CrossFile.On() {
+		r.codeSearch(ctx, c, pr, &in)
+	}
 	if !opts.Full && *rc.AutoReview.Incremental && state.ReviewedSHA != "" && state.ReviewedSHA != pr.HeadSHA {
 		paths, err := c.ChangedPaths(ctx, pr, state.ReviewedSHA, pr.HeadSHA)
 		if err != nil {
@@ -807,5 +810,26 @@ func anchorTo(in *review.Input, state *vcs.BotState) {
 	}
 	if sc, ok := review.SummaryScores(state.SummaryBody); ok {
 		in.PrevScores, in.PrevScoresSHA = sc, state.ReviewedSHA
+	}
+}
+
+// codeSearch sets where cross-file context comes from (issue #69): the
+// working tree of a local review, otherwise a git checkout in the working
+// directory that holds the PR's head (or base) commit, as CI jobs on
+// GitLab and Bitbucket have.
+func (r *Runner) codeSearch(ctx context.Context, c vcs.Client, pr *vcs.PR, in *review.Input) {
+	if l, ok := c.(*vcs.LocalClient); ok {
+		in.Search, in.SearchSource = &review.GitSearch{Dir: l.Dir}, "working tree"
+		return
+	}
+	s, atBase, note := review.FindGitSearch(ctx, ".", pr.HeadSHA, pr.BaseSHA)
+	if s == nil {
+		in.SearchNote = note
+		r.Logger.Info("no cross-file context", "reason", note)
+		return
+	}
+	in.Search, in.SearchAtBase, in.SearchSource = s, atBase, "git "+s.Rev
+	if atBase {
+		in.SearchSource += " (base commit)"
 	}
 }

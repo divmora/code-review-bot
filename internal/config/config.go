@@ -93,7 +93,30 @@ type Review struct {
 	// answers them: the CLI runs once and can't. Operator config only
 	// (issue #47).
 	Commands bool `yaml:"commands"`
+	// CrossFile adds code from other files to the prompts: call sites of
+	// the functions and types the change touches, and definitions of the
+	// functions it calls (issue #69). It needs a git checkout of the PR.
+	CrossFile CrossFile `yaml:"cross_file"`
 }
+
+// CrossFile configures cross-file context. Symbols are found with git grep
+// in a checkout that holds the PR's head commit (the local repository for
+// review --local, otherwise the working directory); without one the review
+// runs without it.
+type CrossFile struct {
+	// Enabled turns it on (default true).
+	Enabled *bool `yaml:"enabled"`
+	// MaxSymbols caps how many symbols are looked up per review (default 16).
+	MaxSymbols int `yaml:"max_symbols"`
+	// MaxCallSites caps the call sites shown per changed symbol (default 3).
+	MaxCallSites int `yaml:"max_call_sites"`
+	// MaxTokens caps the estimated tokens of related code added to one
+	// prompt (default 6000). It also never takes a batch over batch_tokens.
+	MaxTokens int `yaml:"max_tokens"`
+}
+
+// On reports whether cross-file context is enabled.
+func (c CrossFile) On() bool { return c.Enabled == nil || *c.Enabled }
 
 // GitHub configures github.com or GitHub Enterprise Server.
 type GitHub struct {
@@ -287,6 +310,15 @@ func (c *Config) applyDefaults() {
 	}
 	if r.RepoConfigFile == "" {
 		r.RepoConfigFile = ".codereview.yaml"
+	}
+	if r.CrossFile.MaxSymbols <= 0 {
+		r.CrossFile.MaxSymbols = 16
+	}
+	if r.CrossFile.MaxCallSites <= 0 {
+		r.CrossFile.MaxCallSites = 3
+	}
+	if r.CrossFile.MaxTokens <= 0 {
+		r.CrossFile.MaxTokens = 6000
 	}
 	r.Defaults.fillDefaults()
 }

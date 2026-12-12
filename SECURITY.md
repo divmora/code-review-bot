@@ -27,7 +27,7 @@ Include a description, impact, reproduction steps and any suggested fix. We ackn
 
 ## Operating the bot safely
 
-- **What leaves your network**: changed files, their diffs and (for files up to `full_file_max_lines`) their full content are sent to the configured model provider. Pick a provider and data-retention terms that fit your code's sensitivity, or run a local model (Ollama, vLLM).
+- **What leaves your network**: changed files, their diffs and (for files up to `full_file_max_lines`) their full content are sent to the configured model provider, and so are excerpts of other files that call or are called by the changed code (cross-file context, `review.cross_file`; it respects `path_filters` and hides lines that look like credentials). Pick a provider and data-retention terms that fit your code's sensitivity, or run a local model (Ollama, vLLM).
 - **Least-privilege tokens**:
   - GitHub token in Actions: `contents: read`, `pull-requests: write`.
   - GitLab: a dedicated bot user or project/group access token with `api` scope, Developer role.

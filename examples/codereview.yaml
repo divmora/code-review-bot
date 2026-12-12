@@ -70,6 +70,15 @@ review:
   # passes: 2              # review each batch twice and merge the findings (catches more, costs one more call per batch)
   verify_can_drop: confident  # confident (default): drop speculative or clearly false findings at any severity; minor: only minor/nitpick; all
   verify_can_add: false     # let the verifier add findings it thinks were missed (unverified; off by default)
+  # Cross-file context: call sites in other files of the functions the change
+  # edits, and definitions of the functions it calls, found with git grep in a
+  # checkout that has the PR's head commit (the working directory; --local:
+  # the repository). Without one the review runs without it.
+  cross_file:
+    enabled: true
+    max_symbols: 16         # symbols looked up per review
+    max_call_sites: 3       # call sites shown per changed symbol
+    max_tokens: 6000        # related code per prompt (never past batch_tokens)
   # anchor_scores: true     # start scores from the previous review's, so they move only when the change does (--full rescores)
   repo_config_file: .codereview.yaml
   # commands: true          # list @bot chat commands in the summary footer; only when a webhook service (the console) answers them
