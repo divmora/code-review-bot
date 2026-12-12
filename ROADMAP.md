@@ -12,8 +12,10 @@ Active, assigned work belongs in GitHub Issues instead.
 
 ## Review quality
 
-- [ ] **Cross-file context**: resolve symbols touched by the diff (callers/callees, interfaces)
-  with tree-sitter or LSP and include them in the prompt.
+- [ ] **Exact cross-file context**: cross-file context finds symbols with per-language patterns
+  and `git grep` (issue #69). Resolve them with tree-sitter or LSP instead (interfaces and
+  implementations, overloads, imports), and fetch the files through the code host API when there
+  is no checkout.
 - [ ] **Linter and SAST integration**: run configured tools (golangci-lint, eslint, semgrep,
   gitleaks) and let the model triage and explain their findings.
 - [ ] **Docstring and unit-test generation** commands.

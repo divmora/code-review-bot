@@ -264,6 +264,11 @@ func runCase(ctx context.Context, eng *review.Engine, c *Case, run int, opt Opti
 		Repo:    opt.Repo,
 		Content: func(_ context.Context, p string) ([]byte, error) { return c.Content(p) },
 	}
+	if len(c.Full) > 0 {
+		// files/ stands in for the repository: cross-file context comes
+		// from the files the diff doesn't touch.
+		in.Search, in.SearchSource = review.MapSearch(c.Full), "case files"
+	}
 	res, err := eng.Run(ctx, in)
 	r.Seconds = round3(time.Since(start).Seconds())
 	if err != nil {

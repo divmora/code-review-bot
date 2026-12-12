@@ -40,7 +40,8 @@ databases belong in the console. Don't add a long-running server here.
 4. Incremental: `ChangedPaths(lastSHA, head)` limits which files are sent; on failure (force push)
    fall back to a full review.
 5. `review.Engine.Run`: filter → secret scan → fetch small files for context → token-budgeted
-   batches (large files split by hunk) → parallel LLM calls with `reviewSchema` → **validate every
+   batches (large files split by hunk) → cross-file context per batch (callers and callees from
+   `git grep` in a checkout with the head commit; `crossfile.go`) → parallel LLM calls with `reviewSchema` → **validate every
    comment against the diff** → thresholds by profile → dedupe by fingerprint → rank → cap.
 6. Walkthrough call (`summarySchema`); on failure a basic summary is generated.
 7. With `Post`: inline comments (GitHub: one review; on 422, one by one and rejected comments go in

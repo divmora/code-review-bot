@@ -141,7 +141,7 @@ func canDrop(mode string, sev Severity, verdict string, confidence float64) bool
 
 // verify runs the verification pass over model findings. Deterministic
 // findings (secret scan) are never sent. On error the findings are kept.
-func (e *Engine) verify(ctx context.Context, res *Result, in Input, byPath map[string]*diff.File, contents map[string]string, findings []Finding) []Finding {
+func (e *Engine) verify(ctx context.Context, res *Result, in Input, byPath map[string]*diff.File, contents map[string]string, xf *crossFile, findings []Finding) []Finding {
 	var candidates []int
 	for i, f := range findings {
 		if f.Source == "llm" {
@@ -165,7 +165,8 @@ func (e *Engine) verify(ctx context.Context, res *Result, in Input, byPath map[s
 	var b strings.Builder
 	b.WriteString(prContext(in.PR))
 	budget := e.Limits.BatchTokens * 4
-	for p := range files {
+	var sent []string
+	for _, p := range sortedKeys(files) {
 		f := byPath[p]
 		if f == nil {
 			continue
@@ -178,7 +179,15 @@ func (e *Engine) verify(ctx context.Context, res *Result, in Input, byPath map[s
 			}
 		}
 		b.WriteString(block)
+		sent = append(sent, p)
 	}
+	// Related code from other files can confirm a finding (a caller left
+	// behind) or disprove it (the callee already handles the case).
+	skip := map[string]bool{}
+	for _, p := range sent {
+		skip[p] = true
+	}
+	b.WriteString(xf.block(sent, skip, (budget-b.Len())/4))
 	b.WriteString("\n<candidate_findings>\n")
 	for n, i := range candidates {
 		f := findings[i]

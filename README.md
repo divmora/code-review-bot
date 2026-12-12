@@ -324,6 +324,17 @@ or pass them in `CODEREVIEW_OVERRIDES` (`"learnings": [{"text": "...", "path": "
 
 Files up to `review.full_file_max_lines` (800) are sent whole. Larger files are sent as numbered excerpts of `review.context_lines` (60) lines around each change, so the model sees nearby definitions instead of a bare hunk.
 
+## Cross-file context
+
+Many bugs live in files the PR doesn't touch: a changed signature or return value whose callers weren't updated, or a call into code whose contract the change gets wrong. So the reviewer and the verifier also get related code from other files, within the token budget:
+
+- **callers**: call sites (with their surrounding function) of the functions, methods and types the change defines or edits, up to `review.cross_file.max_call_sites` (3) each, from different files first and non-test code first;
+- **definitions**: the functions the added lines call that are defined elsewhere, with their doc comment and body.
+
+Symbols are found with patterns for Go, Python, JavaScript/TypeScript, Java, Kotlin, C#, Rust, Ruby and PHP and looked up with `git grep`, so this needs a git checkout that has the PR's head commit: `review --local` uses the repository, and other reviews use the working directory when it has that commit (or else the base commit, leaving out files the PR changes). GitLab CI and Bitbucket Pipelines jobs run in such a checkout. The GitHub Action installs the CLI without a checkout; to get cross-file context there, add `actions/checkout` with `ref: ${{ github.event.pull_request.head.sha }}` before it, and give the action its config through `config:` or `CODEREVIEW_CONFIG_YAML`, never a `codereview.yaml` in the checkout. Without a checkout the review runs as before, and the JSON result's `cross_file.note` says why.
+
+Names too generic to tell their uses apart (more than 200 matches, more than two definitions, or common names such as `Get` and `String`) are skipped, and so are paths excluded by `path_filters` or ignored by default (vendored, generated). Lines that look like credentials are hidden. Up to `max_symbols` (16) symbols are looked up per review, and each prompt gets at most `max_tokens` (6000) of related code, never taking a batch past `batch_tokens`. The JSON result's `cross_file` reports where symbols were looked up and how many call sites and definitions were found. Turn it off with `review.cross_file.enabled: false`.
+
 ## Configuration files and precedence
 
 There are two config files, and both are optional.

@@ -154,6 +154,9 @@ type Result struct {
 	// ScoresNote says why Scores is empty when the review gave none (for
 	// example, the walkthrough failed). No scores are made up then.
 	ScoresNote string `json:"scores_note,omitempty"`
+	// CrossFile reports the related code from other files the review used
+	// (issue #69; nil when off).
+	CrossFile *CrossFileStats `json:"cross_file,omitempty"`
 	// Verification reports the second-pass check of the findings.
 	Verification *Verification `json:"verification,omitempty"`
 	TooLarge     bool          `json:"too_large,omitempty"`
@@ -231,6 +234,14 @@ type Input struct {
 	PrevDiagram *Diagram
 	// Labels is what the runner read about labels (nil when off).
 	Labels *LabelInput
+	// Search finds code in other files for cross-file context (nil: none).
+	// SearchSource names it for the result; SearchAtBase says it searches
+	// the base commit, where the files the PR changes are out of date.
+	// SearchNote says why there is no Search, for the result.
+	Search       CodeSearch
+	SearchSource string
+	SearchAtBase bool
+	SearchNote   string
 }
 
 // Engine runs reviews.
@@ -321,6 +332,10 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 	contents := e.fetchContents(ctx, in, files)
 	units := e.buildUnits(in, files, contents)
 	batches := pack(units, e.Limits.BatchTokens)
+	xf := e.newCrossFile(ctx, in, files, contents)
+	if xf != nil {
+		res.CrossFile = xf.stats
+	}
 	log.Info("reviewing", "files", len(files), "batches", len(batches), "model", e.LLM.Name())
 
 	system := buildSystem(in.Repo, in.Guidelines)
@@ -348,7 +363,7 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 			if passes > 1 {
 				label += fmt.Sprintf(" pass %d", pass+1)
 			}
-			results[i*passes+pass] = e.reviewUnits(ctx, system, prHeader, b, pass, label)
+			results[i*passes+pass] = e.reviewUnits(ctx, system, prHeader, xf, b, pass, label)
 		}(i, pass, b)
 	}
 	wg.Wait()
@@ -423,7 +438,7 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 		for i := range repeats {
 			repeats[i].repeat = true
 		}
-		verified := e.verify(ctx, res, in, byPath, contents, append(kept, repeats...))
+		verified := e.verify(ctx, res, in, byPath, contents, xf, append(kept, repeats...))
 		kept = kept[:0:0]
 		for _, f := range verified {
 			if f.repeat {
@@ -1283,12 +1298,13 @@ type batchFail struct {
 // max_tokens (after the client's own retries with a higher limit), the
 // batch is split in two and each half is reviewed on its own, down to
 // single units: fewer files per call means fewer findings to write.
-func (e *Engine) reviewUnits(ctx context.Context, system, prHeader string, b []unit, pass int, label string) batchResult {
+func (e *Engine) reviewUnits(ctx context.Context, system, prHeader string, xf *crossFile, b []unit, pass int, label string) batchResult {
 	var user strings.Builder
 	user.WriteString(prHeader)
 	for _, u := range b {
 		user.WriteString(u.text)
 	}
+	user.WriteString(xf.batchBlock(b, e.Limits.BatchTokens-estimateTokens(prHeader)))
 	if pass == 0 {
 		user.WriteString("\nReview the files above and submit your findings.")
 	} else {
@@ -1303,8 +1319,8 @@ func (e *Engine) reviewUnits(ctx context.Context, system, prHeader string, b []u
 	if errors.Is(err, llm.ErrTruncated) && len(b) > 1 && ctx.Err() == nil {
 		mid := len(b) / 2
 		callLogFrom(ctx).note(fmt.Sprintf("review %s: split into %s.1 (%d unit(s)) and %s.2 (%d unit(s)) and reviewed again", label, label, mid, label, len(b)-mid))
-		r1 := e.reviewUnits(ctx, system, prHeader, b[:mid], pass, label+".1")
-		r2 := e.reviewUnits(ctx, system, prHeader, b[mid:], pass, label+".2")
+		r1 := e.reviewUnits(ctx, system, prHeader, xf, b[:mid], pass, label+".1")
+		r2 := e.reviewUnits(ctx, system, prHeader, xf, b[mid:], pass, label+".2")
 		return batchResult{
 			outs: append(r1.outs, r2.outs...),
 			usage: llm.Usage{
