@@ -237,8 +237,7 @@ type snippet struct {
 type symbolContext struct {
 	sym   symbol
 	snips []snippet
-	total int  // call sites found (callers)
-	more  bool // the search stopped early
+	total int // call sites found (callers)
 }
 
 // crossFile holds the related code found for a review.
@@ -561,7 +560,7 @@ func definitionSnippet(lines []string, m Match) (snippet, bool) {
 	from := i
 	for from > 0 && from > i-8 {
 		t := strings.TrimSpace(lines[from-1])
-		if !(strings.HasPrefix(t, "//") || strings.HasPrefix(t, "#") || strings.HasPrefix(t, "*") || strings.HasPrefix(t, "/*") || strings.HasPrefix(t, "@")) {
+		if !isCommentOrAnnotation(t) {
 			break
 		}
 		from--
@@ -617,6 +616,15 @@ func defEnd(lines []string, i int) int {
 		}
 	}
 	return limit
+}
+
+func isCommentOrAnnotation(t string) bool {
+	for _, p := range []string{"//", "#", "*", "/*", "@"} {
+		if strings.HasPrefix(t, p) {
+			return true
+		}
+	}
+	return false
 }
 
 func numbered(lines []string, from, to int) string {
