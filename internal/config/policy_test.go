@@ -113,3 +113,23 @@ func TestRepoLearnings(t *testing.T) {
 		t.Errorf("prompt block has %d learnings, want the cap %d", n, MaxLearnings)
 	}
 }
+
+func TestApproveWarnings(t *testing.T) {
+	yes, zero, sixty := true, 0, 60
+	if w := (Approve{Enabled: &yes}).Warnings("review.approve"); len(w) != 0 {
+		t.Errorf("the default security score check needs no warning: %v", w)
+	}
+	if w := (Approve{Enabled: &yes, MinSecurityScore: &zero}).Warnings("review.approve"); len(w) != 1 || !strings.Contains(w[0], "no score check") {
+		t.Errorf("approvals with no score check should warn: %v", w)
+	}
+	if w := (Approve{Enabled: &yes, MinScore: &sixty, MinSecurityScore: &zero}).Warnings("review.approve"); len(w) != 0 {
+		t.Errorf("min_score is a score check: %v", w)
+	}
+	if w := (Approve{MinSecurityScore: &zero}).Warnings("review.approve"); len(w) != 0 {
+		t.Errorf("approvals off: %v", w)
+	}
+	bad := -1
+	if errs := (Approve{MinSecurityScore: &bad}).Check("review.approve"); len(errs) != 1 {
+		t.Errorf("min_security_score -1: %v", errs)
+	}
+}

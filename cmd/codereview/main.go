@@ -542,13 +542,14 @@ func cmdConfig(args []string) error {
 	_ = fs.Parse(args[1:])
 
 	type report struct {
-		OK      bool     `json:"ok"`
-		Source  string   `json:"source,omitempty"`
-		Chain   []string `json:"model_chain,omitempty"`
-		Verify  string   `json:"verify_model,omitempty"`
-		Models  []string `json:"profiles,omitempty"`
-		Errors  []string `json:"errors,omitempty"`
-		Version string   `json:"version"`
+		OK       bool     `json:"ok"`
+		Source   string   `json:"source,omitempty"`
+		Chain    []string `json:"model_chain,omitempty"`
+		Verify   string   `json:"verify_model,omitempty"`
+		Models   []string `json:"profiles,omitempty"`
+		Errors   []string `json:"errors,omitempty"`
+		Warnings []string `json:"warnings,omitempty"`
+		Version  string   `json:"version"`
 	}
 	rep := report{Version: version.Version}
 	fail := func(err error) {
@@ -581,6 +582,7 @@ func cmdConfig(args []string) error {
 		if _, err := overridesFromEnv(cfg); err != nil {
 			fail(err)
 		}
+		rep.Warnings = cfg.Review.Approve.Warnings("review.approve")
 	}
 	rep.OK = len(rep.Errors) == 0
 
@@ -607,6 +609,9 @@ func cmdConfig(args []string) error {
 		}
 		if rep.Verify != "" {
 			fmt.Println("  verify model:", rep.Verify)
+		}
+		for _, w := range rep.Warnings {
+			fmt.Println("  ! warning:", w)
 		}
 	}
 	if !rep.OK {
@@ -759,6 +764,13 @@ func approvalFrom(a config.Approve, flagSet, approve bool) (*app.Approval, error
 			return nil, errors.New("review.approve.min_score: want 0 to 100")
 		}
 		out.MinScore = *a.MinScore
+	}
+	out.MinSecurity = config.DefaultMinSecurityScore
+	if a.MinSecurityScore != nil {
+		if *a.MinSecurityScore < 0 || *a.MinSecurityScore > 100 {
+			return nil, errors.New("review.approve.min_security_score: want 0 to 100")
+		}
+		out.MinSecurity = *a.MinSecurityScore
 	}
 	return out, nil
 }

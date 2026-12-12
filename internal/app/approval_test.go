@@ -52,6 +52,11 @@ func TestApprovalDecide(t *testing.T) {
 		{"score below the minimum", Approval{Block: review.Major, MinScore: 75}, reviewed(review.Result{Scores: scores}), verdictBlock},
 		{"scores high enough", Approval{Block: review.Major, MinScore: 70}, reviewed(review.Result{Scores: scores}), verdictPass},
 		{"no scores to check", Approval{Block: review.Major, MinScore: 70}, reviewed(review.Result{}), verdictUnknown},
+		// Issue #70: no blocking finding, but a low security score.
+		{"security score below the minimum", Approval{Block: review.Major, MinSecurity: 95}, reviewed(review.Result{Scores: scores}), verdictBlock},
+		{"security score high enough", Approval{Block: review.Major, MinSecurity: 50}, reviewed(review.Result{Scores: scores}), verdictPass},
+		{"block none still needs the security score", Approval{MinSecurity: 95}, reviewed(review.Result{Scores: scores}), verdictBlock},
+		{"no scores for the security check", Approval{Block: review.Major, MinSecurity: 50}, reviewed(review.Result{}), verdictUnknown},
 		{"partial review", Approval{Block: review.Major}, reviewed(review.Result{Errors: []string{"batch 2 failed"}}), verdictUnknown},
 		{"partial, but a blocker found", Approval{Block: review.Major}, reviewed(review.Result{Errors: []string{"x"}, Findings: []review.Finding{f(review.Major, "")}}), verdictBlock},
 		{"too large", Approval{Block: review.Major}, reviewed(review.Result{TooLarge: true}), verdictUnknown},

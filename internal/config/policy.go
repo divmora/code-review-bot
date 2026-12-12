@@ -19,10 +19,19 @@ type Approve struct {
 	// MinScore, 1 to 100, also needs every score at least this high; 0
 	// ignores the scores. Nil: unset (default 0).
 	MinScore *int `yaml:"min_score"`
+	// MinSecurityScore, 0 to 100, also needs the security score at least
+	// this high (issue #70): a review can find no blocking issue and still
+	// rate security low. 0 turns it off. Nil: unset (default
+	// DefaultMinSecurityScore).
+	MinSecurityScore *int `yaml:"min_security_score"`
 	// Withdraw removes the bot's earlier approval when a review doesn't
 	// pass or can't judge a new commit. Default true.
 	Withdraw *bool `yaml:"withdraw"`
 }
+
+// DefaultMinSecurityScore is the security score an approval needs when
+// review.approve.min_security_score is unset: below it the score is red.
+const DefaultMinSecurityScore = 50
 
 // severityRank orders fail_on and approve.block values; "" and "none"
 // rank 0 (off).
@@ -60,5 +69,23 @@ func (a Approve) Check(key string) []error {
 	if a.MinScore != nil && (*a.MinScore < 0 || *a.MinScore > 100) {
 		errs = append(errs, fmt.Errorf("%s.min_score %d: want 0 to 100", key, *a.MinScore))
 	}
+	if a.MinSecurityScore != nil && (*a.MinSecurityScore < 0 || *a.MinSecurityScore > 100) {
+		errs = append(errs, fmt.Errorf("%s.min_security_score %d: want 0 to 100", key, *a.MinSecurityScore))
+	}
 	return errs
+}
+
+// Warnings name approval settings that are valid but risky; key names them
+// (e.g. "review.approve").
+func (a Approve) Warnings(key string) []string {
+	if a.Enabled == nil || !*a.Enabled {
+		return nil
+	}
+	minScore := a.MinScore != nil && *a.MinScore > 0
+	minSec := a.MinSecurityScore == nil || *a.MinSecurityScore > 0
+	if !minScore && !minSec {
+		return []string{key + ": approvals are on with no score check (min_score and min_security_score are 0): " +
+			"a PR with a low security score is approved when no finding blocks it"}
+	}
+	return nil
 }

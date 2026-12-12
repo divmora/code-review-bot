@@ -41,6 +41,17 @@ func TestApprovalFrom(t *testing.T) {
 	if a, _ := approvalFrom(config.Approve{}, true, true); a == nil || a.Block != review.Major || a.MinScore != 0 || !a.Withdraw {
 		t.Errorf("--approve alone uses the defaults (major, 0, withdraw): %+v", a)
 	}
+	if a, _ := approvalFrom(config.Approve{}, true, true); a == nil || a.MinSecurity != config.DefaultMinSecurityScore {
+		t.Errorf("the security score check is on by default (issue #70): %+v", a)
+	}
+	zero := 0
+	if a, _ := approvalFrom(config.Approve{MinSecurityScore: &zero}, true, true); a == nil || a.MinSecurity != 0 {
+		t.Errorf("min_security_score: 0 turns it off: %+v", a)
+	}
+	bad := 101
+	if _, err := approvalFrom(config.Approve{MinSecurityScore: &bad}, true, true); err == nil {
+		t.Error("min_security_score 101 should be rejected")
+	}
 	if a, _ := approvalFrom(config.Approve{}, false, false); a != nil {
 		t.Errorf("off by default: %+v", a)
 	}

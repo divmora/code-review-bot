@@ -646,6 +646,47 @@ func TestScoreFloors(t *testing.T) {
 	if s := finalScores(Scores{Quality: 90, Security: 30, Maintainability: 95}, fs); s.Security != 30 {
 		t.Errorf("a remaining major security issue keeps the model's low score: %+v", s)
 	}
+	// Issue #70: a score can't fall below what its worst finding warrants.
+	for _, c := range []struct {
+		sev  Severity
+		want int
+	}{{Minor, 55}, {Major, 30}, {Critical, 5}} {
+		fs := []Finding{{Category: "security", Severity: c.sev}, {Category: "security", Severity: Minor}}
+		if s := finalScores(Scores{Quality: 90, Security: 5, Maintainability: 90}, fs); s.Security != c.want {
+			t.Errorf("worst %s: security %d, want %d", c.sev, s.Security, c.want)
+		}
+	}
+}
+
+func TestScoreBasisAndSeverityMix(t *testing.T) {
+	res := &Result{
+		Scores:   &Scores{Quality: 92, Security: 62, Maintainability: 88},
+		Overflow: []Finding{{Category: "security", Severity: Major, Path: "a.go"}},
+		Repeated: []Finding{{Category: "security", Severity: Minor, Path: "b.go"}},
+		Findings: []Finding{{Category: "bug", Severity: Nitpick}, {Category: "security", Severity: Critical, Kind: KindQuestion}},
+	}
+	res.ScoreBasis = scoreBasis(res, map[string]string{"security": "token logged in a.go"})
+	if len(res.ScoreBasis) != 3 {
+		t.Fatalf("basis = %+v", res.ScoreBasis)
+	}
+	sec := res.ScoreBasis[1]
+	if sec.Name != "Security" || sec.Overflow != 1 || sec.Repeated != 1 || sec.New != 0 || sec.Findings[Major] != 1 || sec.Findings[Critical] != 0 {
+		t.Errorf("security basis = %+v", sec)
+	}
+	if got := sec.Explain(); got != "1 major, 1 minor (1 already commented on earlier; 1 not posted inline, over max_comments)" {
+		t.Errorf("explain = %q", got)
+	}
+	if got := res.ScoreBasis[0].Explain(); got != "no finding supports it" {
+		t.Errorf("quality explain = %q", got)
+	}
+	md := SummaryMarkdown(res, SummaryOptions{})
+	if !strings.Contains(md, "**Security 62**: 1 major, 1 minor") || !strings.Contains(md, "token logged in a.go") || strings.Contains(md, "**Quality 92**") {
+		t.Errorf("summary should explain the low score only:\n%s", md)
+	}
+	mix := severityMix(append(res.Findings, res.Overflow...))
+	if mix["major"] != 1 || mix["nitpick"] != 1 || mix["question"] != 1 || mix["critical"] != 0 || mix["minor"] != 0 {
+		t.Errorf("mix = %v", mix)
+	}
 }
 
 func TestTwoPassReview(t *testing.T) {

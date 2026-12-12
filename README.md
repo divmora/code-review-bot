@@ -174,7 +174,16 @@ The summary footer lists the `@bot` chat commands (`@bot review`, `@bot full rev
 
 ## Scores and verification
 
-Every review rates the change from **1 to 100** on **Quality**, **Security** and **Maintainability**. The scores appear in the summary, the CLI output and the JSON result. They're capped by the findings: a critical security finding caps Security at 40, a major one at 70.
+Every review rates the change from **1 to 100** on **Quality**, **Security** and **Maintainability**. The scores appear in the summary, the CLI output and the JSON result. They're tied to the findings that remain after verification (new, beyond `max_comments`, already commented on, or carried over from an earlier review): each score stays within the band its worst finding in that dimension allows.
+
+| Worst finding in the dimension | Score range |
+|---|---|
+| none (or only nitpicks and questions) | 85–100 |
+| minor | 55–88 |
+| major | 30–70 |
+| critical | 1–40 |
+
+The summary says what every score below 80 rests on, for example `Security 62: 1 major (1 not posted inline, over max_comments)`, with the model's reason when it gave one. The JSON result has the same in `score_basis` (findings by severity and where they are, per score) and counts this review's new findings by severity in `severity_mix` (`critical`, `major`, `minor`, `nitpick`, `question`), so operators can spot a model that inflates severities. The reviewer and the verifier are both given examples of each severity and told to pick the lower one when unsure.
 
 The walkthrough step gives the scores. A field the model gets wrong there (a string where a list belongs, say) is ignored and the rest kept. If the walkthrough fails or gives no scores, the review has **no scores** rather than guessed ones: the JSON result leaves `scores` out and says why in `scores_note`, labels are left as they are, and the previous review's scores are kept for the next one to anchor to.
 
@@ -210,7 +219,7 @@ A second, skeptical **verification pass** (`review.verify`, on by default; one e
 
 The summary reports what the pass changed.
 
-Models vary from run to run. `review.passes: 2` (or 3) reviews each batch independently that many times and keeps the union of the findings, merged and then verified, at the cost of one more reviewer call per batch per pass. Findings already posted by an earlier run go through verification again too, so a speculative one cannot keep lowering the scores. Scores follow the remaining findings: a dimension with a critical, major or minor issue is capped at 40, 70 or 88; a dimension with no remaining issue of at least minor severity scores at least 85, so questions and findings the verifier removed never pull a score down. The reviewer is told to ask (not accuse) when a change loosens a check, saying what now passes that used to fail, and to back every security finding with input an attacker controls in the current code.
+Models vary from run to run. `review.passes: 2` (or 3) reviews each batch independently that many times and keeps the union of the findings, merged and then verified, at the cost of one more reviewer call per batch per pass. Findings already posted by an earlier run go through verification again too, so a speculative one cannot keep lowering the scores. Scores follow the remaining findings: a dimension stays within the band of its worst remaining issue (see above), so questions and findings the verifier removed never pull a score down. The reviewer is told to ask (not accuse) when a change loosens a check, saying what now passes that used to fail, and to back every security finding with input an attacker controls in the current code.
 
 ## Approving pull requests
 
@@ -222,6 +231,7 @@ review:
     enabled: true     # approve on every posting run; --approve=false turns it off for one run
     block: major
     min_score: 0
+    min_security_score: 50
     withdraw: true
 ```
 
@@ -230,6 +240,7 @@ review:
 | `enabled` | `false` | Approve without passing `--approve`. Either way, approval needs `--post`. |
 | `block` | `major` | A finding at or above this severity blocks approval: `critical`, `major`, `minor`, `nitpick`, or `none` to approve whatever the review found. New findings, ones beyond `max_comments` and ones still present from an earlier review all count; questions never do. |
 | `min_score` | `0` | Also need every score at least this high (1 to 100); `0` ignores the scores. |
+| `min_security_score` | `50` | Also need the Security score at least this high, even when no finding blocks (`block: none` included); `0` turns it off. With no score check at all, `codereview config validate` warns. |
 | `withdraw` | `true` | When a later review doesn't pass, withdraw the bot's earlier approval. `false` leaves it, and the code host's own rules (for example "reset approvals on push") decide. |
 
 `--approve` with no `review.approve` uses these defaults. Divmora Code Review Console writes each repository's rule into the config file it gives the job. `review.approve` is read from the operator config only. An `approve:` key in a repository's `.codereview.yaml` is ignored, with a warning in the log, so whoever controls the bot's token also controls what it approves.

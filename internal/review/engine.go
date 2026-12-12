@@ -145,6 +145,12 @@ type Result struct {
 	// ScoreChanges are the scores that moved from the previous review,
 	// with why (empty without a previous review to anchor to).
 	ScoreChanges []ScoreChange `json:"score_changes,omitempty"`
+	// ScoreBasis says which findings each score rests on (issue #70).
+	ScoreBasis []ScoreBasis `json:"score_basis,omitempty"`
+	// SeverityMix counts this review's new findings (inline and overflow)
+	// by severity, and questions apart, so operators can spot a model that
+	// inflates severities.
+	SeverityMix map[string]int `json:"severity_mix"`
 	// ScoresNote says why Scores is empty when the review gave none (for
 	// example, the walkthrough failed). No scores are made up then.
 	ScoresNote string `json:"scores_note,omitempty"`
@@ -429,6 +435,7 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 		kept = e.filter(res, in, kept) // fingerprints and dedupes findings the verifier added
 	}
 	e.rankAndCap(res, in, kept)
+	res.SeverityMix = severityMix(append(append([]Finding{}, res.Findings...), res.Overflow...))
 	e.reconcile(res, in)
 	if !e.FindingsOnly {
 		e.walkthrough(ctx, res, in, files)
@@ -1142,7 +1149,22 @@ func (e *Engine) walkthrough(ctx context.Context, res *Result, in Input, files [
 	}
 	sc := finalScores(Scores{Quality: int(out.Scores.Quality), Security: int(out.Scores.Security), Maintainability: int(out.Scores.Maintainability)}, res.scoreFindings())
 	res.Scores = &sc
-	e.anchor(res, in, map[string]string{"quality": out.ScoreReasons.Quality, "security": out.ScoreReasons.Security, "maintainability": out.ScoreReasons.Maintainability})
+	reasons := map[string]string{"quality": out.ScoreReasons.Quality, "security": out.ScoreReasons.Security, "maintainability": out.ScoreReasons.Maintainability}
+	e.anchor(res, in, reasons)
+	res.ScoreBasis = scoreBasis(res, reasons)
+}
+
+// severityMix counts findings by severity; questions are counted apart.
+func severityMix(fs []Finding) map[string]int {
+	out := map[string]int{string(Critical): 0, string(Major): 0, string(Minor): 0, string(Nitpick): 0, "question": 0}
+	for _, f := range fs {
+		if f.Kind == KindQuestion {
+			out["question"]++
+			continue
+		}
+		out[string(f.Severity)]++
+	}
+	return out
 }
 
 // noScores leaves the review without scores rather than guessing them

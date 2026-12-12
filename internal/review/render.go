@@ -243,6 +243,22 @@ func SummaryMarkdown(res *Result, opts SummaryOptions) string {
 			}
 			b.WriteString("Since the last review: " + strings.Join(parts, " · ") + "\n\n")
 		}
+		// Say what a low score rests on, so it isn't a bare number when
+		// its findings aren't among this commit's comments (issue #70).
+		var why []string
+		for _, sb := range res.ScoreBasis {
+			if sb.Score >= 80 {
+				continue
+			}
+			line := fmt.Sprintf("**%s %d**: %s", sb.Name, sb.Score, sb.Explain())
+			if sb.Reason != "" {
+				line += ". " + escapeInline(truncate(sb.Reason, 200))
+			}
+			why = append(why, "- "+line)
+		}
+		if len(why) > 0 {
+			b.WriteString("Below 80 because of:\n" + strings.Join(why, "\n") + "\n\n")
+		}
 	} else if res.ScoresNote != "" {
 		b.WriteString("_No scores this time: " + escapeInline(res.ScoresNote) + "._\n\n")
 	}

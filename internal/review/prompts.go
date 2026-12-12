@@ -52,6 +52,16 @@ Fields:
 - start_line/end_line: NEW-side line numbers from the diff (equal for a single line).
 - severity: critical (exploitable security hole, data loss, crash in common paths), major (a real bug or
   significant risk), minor (edge-case bug, maintainability problem), nitpick (style, naming, small polish).
+  Calibrate it to the impact in this codebase, not to how sure you are or how much you care. Most findings in a
+  typical review are minor or nitpick; major should be rare enough that it means "do not merge yet". Examples:
+  - critical: SQL built from a request parameter; a secret committed in code; deleting user data on a common path;
+    an auth check removed from an endpoint.
+  - major: a nil dereference or unchecked error on a path normal requests take; a race on shared state; a wrong
+    condition that breaks the main feature of the PR; a missing permission check on a new admin action.
+  - minor: a bug only in an unusual edge case (empty list, retry after timeout); a leaked file handle in a CLI that
+    exits right after; missing tests for new logic; duplicated logic that will drift; a misleading error message.
+  - nitpick: naming, comments, formatting a formatter would not fix, a simpler way to write the same thing.
+  When unsure between two severities, pick the lower one.
 - confidence: 0..1, how sure you are that this is a real problem.
 - kind: "issue" (default) for a problem to fix, "question" when the code is plausible but its intent needs the
   author's confirmation (for example a loosened check).
@@ -225,7 +235,7 @@ var summarySchema = &llm.Schema{
 			},
 			"score_reasons": map[string]any{
 				"type":        "object",
-				"description": "Only when previous scores are given: why a score changed from its previous value, in a few words (empty when unchanged)",
+				"description": "In a few words: for a score below 80, the findings it rests on; when previous scores are given, why a score changed from its previous value. Empty otherwise",
 				"properties": map[string]any{
 					"quality":         map[string]any{"type": "string"},
 					"security":        map[string]any{"type": "string"},
