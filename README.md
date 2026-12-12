@@ -166,7 +166,7 @@ The CLI is designed to be driven by schedulers such as Divmora Code Review Conso
 | Checking input | `codereview config validate [--format json]`: rejects unknown keys, unknown providers, unresolvable models and invalid `CODEREVIEW_OVERRIDES`, without calling a model. Exit `1` when invalid |
 | Secrets | environment only: provider keys, `GITHUB_TOKEN`, `GITLAB_TOKEN` |
 | Per-repo admin settings | `CODEREVIEW_OVERRIDES` JSON: `profile`, `max_comments`, `min_severity`, `model`, `auto_review`, `drafts`, `instructions`, `diagram`, `labels`, `learnings`. They win over the repository's `.codereview.yaml`; CLI flags win over them |
-| Output | `--format json`: the full result (findings, summary, usage; each finding has its `body`, `suggestion`, the verifier's `verdict` and `verdict_reason`, and with `--post` the `url` of its inline comment), plus `posted`, `rejected` and `pr_url`, and with `--approve` also `approval` and `approval_reason`; `{"skipped": true, "skip_reason": ...}` when skipped |
+| Output | `--format json`: the full result (findings, summary, usage, `model` and the review `profile`; each finding has its `body`, `suggestion`, the verifier's `verdict` and `verdict_reason`, and with `--post` the `url` of its inline comment), plus `posted`, `rejected` and `pr_url`, and with `--approve` also `approval` and `approval_reason`; `{"skipped": true, "skip_reason": ...}` when skipped |
 | Logs | stderr |
 | Exit code | `0` success, `1` error, `3` a finding met `--fail-on` (or the config's `fail_on`) |
 

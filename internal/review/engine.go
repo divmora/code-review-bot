@@ -181,10 +181,12 @@ type Result struct {
 	LabelsUsage llm.Usage    `json:"labels_usage"`
 	// LabelState is what the summary keeps about labels (set by the runner
 	// once it has applied them).
-	LabelState *LabelState   `json:"-"`
-	Model      string        `json:"model"`
-	Usage      llm.Usage     `json:"usage"`
-	Duration   time.Duration `json:"duration"`
+	LabelState *LabelState `json:"-"`
+	Model      string      `json:"model"`
+	// Profile is the review profile used (chill, balanced, assertive).
+	Profile  string        `json:"profile,omitempty"`
+	Usage    llm.Usage     `json:"usage"`
+	Duration time.Duration `json:"duration"`
 
 	// carry are the previous review's scores, kept in the summary's state
 	// when this review gave none, so the next review still anchors to them.
@@ -283,7 +285,7 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 	if log == nil {
 		log = slog.Default()
 	}
-	res := &Result{FileSummaries: map[string]string{}, Model: e.LLM.Name()}
+	res := &Result{FileSummaries: map[string]string{}, Model: e.LLM.Name(), Profile: profileName(in.Repo)}
 	calls := &callLog{}
 	ctx = withCallLog(ctx, calls)
 	defer func() {
@@ -858,6 +860,14 @@ func fingerprint(f Finding) string {
 	h := sha256.New()
 	_, _ = fmt.Fprintf(h, "%s\x00%s\x00%s\x00%s", f.Path, f.Category, strings.ToLower(f.Title), strings.TrimSpace(f.lineText))
 	return hex.EncodeToString(h.Sum(nil))[:16]
+}
+
+// profileName is the profile minimums applies ("" is balanced).
+func profileName(rc config.RepoConfig) string {
+	if rc.Profile == "" {
+		return string(config.Balanced)
+	}
+	return string(rc.Profile)
 }
 
 // thresholds per profile.
