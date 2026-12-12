@@ -202,7 +202,7 @@ func (e *Engine) verify(ctx context.Context, res *Result, in Input, byPath map[s
 	if e.VerifyLLM != nil {
 		verifier = e.VerifyLLM
 	}
-	resp, err := verifier.Complete(ctx, llm.Request{
+	resp, err := complete(ctx, verifier, "verification", llm.Request{
 		System:   system,
 		Messages: []llm.Message{{Role: llm.User, Content: b.String()}},
 		Schema:   verifySchema,

@@ -115,6 +115,9 @@ func (c *geminiClient) Complete(ctx context.Context, req Request) (*Response, er
 		StopReason: cand.FinishReason,
 		Usage:      Usage{InputTokens: out.UsageMetadata.PromptTokenCount, OutputTokens: out.UsageMetadata.CandidatesTokenCount},
 	}
+	if err := truncated(c.Name(), req, c.cfg.MaxTokens, cand.FinishReason, resp.Usage.OutputTokens); err != nil {
+		return nil, err
+	}
 	if req.Schema != nil {
 		raw, err := ExtractJSON(resp.Text)
 		if err != nil {

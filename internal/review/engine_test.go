@@ -718,3 +718,80 @@ func TestVerifierPromptKeepsLoosenedChecks(t *testing.T) {
 		t.Error("the verifier must turn loosened checks into questions, not drop them")
 	}
 }
+
+func TestTruncatedBatchIsSplit(t *testing.T) {
+	h, err := diff.ParsePatch(goPatch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := []diff.File{
+		{Path: "a.go", OldPath: "a.go", Status: diff.Modified, Hunks: h},
+		{Path: "b.go", OldPath: "b.go", Status: diff.Modified, Hunks: h},
+		{Path: "c.go", OldPath: "c.go", Status: diff.Modified, Hunks: h},
+	}
+	fake := &scripted{
+		review: func(req llm.Request) (string, error) {
+			p := req.Messages[0].Content
+			var in []string
+			for _, f := range []string{"a.go", "b.go", "c.go"} {
+				if strings.Contains(p, `path="`+f+`"`) {
+					in = append(in, f)
+				}
+			}
+			switch {
+			case len(in) > 1:
+				return "", &llm.TruncatedError{Model: "fake:model", StopReason: "max_tokens", MaxTokens: 8192}
+			case in[0] == "c.go":
+				return "", errors.New("c.go: boom")
+			}
+			return fmt.Sprintf(`{"files":[{"path":%q,"summary":"Changes %s."}],"comments":[
+				{"path":%q,"start_line":4,"end_line":5,"severity":"major","category":"bug","title":"load() error ignored in %s","body":"Handle it.","confidence":0.9}]}`, in[0], in[0], in[0], in[0]), nil
+		},
+		summary: `{"summary":"s","cohorts":[],"effort":2,"poem":"","scores":{"quality":80,"security":80,"maintainability":80}}`,
+	}
+	res, err := (&Engine{LLM: fake, Limits: limits(), Logger: quiet}).Run(context.Background(), Input{Files: files, Repo: defaults()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// [a b c] truncates -> [a] ok, [b c] truncates -> [b] ok, [c] fails.
+	if res.FileSummaries["a.go"] == "" || res.FileSummaries["b.go"] == "" {
+		t.Errorf("split halves were not reviewed: %v", res.FileSummaries)
+	}
+	if len(res.Errors) != 1 || !strings.Contains(res.Errors[0], "batch 1.2.2 (c.go)") {
+		t.Errorf("errors = %q", res.Errors)
+	}
+	joined := strings.Join(res.Truncated, "\n")
+	for _, want := range []string{"review batch 1: output cut off at max_tokens (8192) on fake:model", "review batch 1: split into batch 1.1", "review batch 1.2: split"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("truncated notes missing %q:\n%s", want, joined)
+		}
+	}
+	steps := map[string]LLMCall{}
+	for _, c := range res.LLMCalls {
+		steps[c.Step] = c
+	}
+	if c := steps["review batch 1"]; c.StopReason != "max_tokens" || c.Error == "" {
+		t.Errorf("batch 1 call = %+v", c)
+	}
+	if _, ok := steps["walkthrough"]; !ok || len(res.LLMCalls) != 7 { // 5 review calls, verification, walkthrough
+		t.Errorf("calls = %+v", res.LLMCalls)
+	}
+	if !strings.Contains(Markdown(res), "Model output cut off at max_tokens") {
+		t.Errorf("markdown report should list truncations")
+	}
+}
+
+func TestWalkthroughUsesModelMaxTokens(t *testing.T) {
+	fake := &scripted{
+		review:  func(llm.Request) (string, error) { return `{"files":[],"comments":[]}`, nil },
+		summary: `{"summary":"s","cohorts":[],"effort":2,"poem":""}`,
+	}
+	if _, err := (&Engine{LLM: fake, Limits: limits(), Logger: quiet}).Run(context.Background(), Input{Files: testFiles(t), Repo: defaults()}); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range fake.requests {
+		if r.Schema == summarySchema && r.MaxTokens != 0 {
+			t.Errorf("walkthrough max_tokens = %d, want the model default", r.MaxTokens)
+		}
+	}
+}

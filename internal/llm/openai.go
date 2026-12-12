@@ -180,6 +180,11 @@ func (c *openAIClient) Complete(ctx context.Context, req Request) (*Response, er
 		StopReason: ch.FinishReason,
 		Usage:      Usage{InputTokens: out.Usage.PromptTokens, OutputTokens: out.Usage.CompletionTokens},
 	}
+	// Truncated JSON can still hold a complete inner object, which
+	// ExtractJSON would return as if it were the answer.
+	if err := truncated(c.Name(), req, c.cfg.MaxTokens, ch.FinishReason, resp.Usage.OutputTokens); err != nil {
+		return nil, err
+	}
 	if req.Schema != nil {
 		raw, err := ExtractJSON(resp.Text)
 		if err != nil {

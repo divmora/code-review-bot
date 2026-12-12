@@ -504,7 +504,7 @@ func findingTitles(fs []Finding) []string {
 // failure returns an error and no diagram; the caller keeps the rest of
 // the review.
 func (e *Engine) drawDiagram(ctx context.Context, pr *vcs.PR, files []diff.File, summaries map[string]string, findings []string, sha string) (*Diagram, llm.Usage, error) {
-	resp, err := e.LLM.Complete(ctx, llm.Request{
+	resp, err := complete(ctx, e.LLM, "diagram", llm.Request{
 		System:    diagramSystem,
 		Messages:  []llm.Message{{Role: llm.User, Content: diagramPrompt(pr, files, summaries, findings)}},
 		Schema:    diagramSchema,
