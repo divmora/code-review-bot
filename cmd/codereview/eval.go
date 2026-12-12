@@ -108,9 +108,9 @@ tokens, latency and structured-output failures per model.
 	if *list {
 		var b bytes.Buffer
 		tw := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
-		fmt.Fprintln(tw, "CASE\tSOURCE\tLANGUAGE\tEXPECTED\tTITLE")
+		_, _ = fmt.Fprintln(tw, "CASE\tSOURCE\tLANGUAGE\tEXPECTED\tTITLE")
 		for _, cs := range cases {
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\n", cs.Name, cs.Src, cs.Language, len(cs.Expect), cs.Title)
+			_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\n", cs.Name, cs.Src, cs.Language, len(cs.Expect), cs.Title)
 		}
 		_ = tw.Flush()
 		return writeReport(*output, b.String())
