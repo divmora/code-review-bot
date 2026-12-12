@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.0](https://github.com/divmora/code-review-bot/compare/v0.11.0...v0.12.0) (2026-12-12)
+
+
+### Features
+
+* **vcs:** report what became of the bot's inline comments ([#77](https://github.com/divmora/code-review-bot/issues/77)) ([ef7b14d](https://github.com/divmora/code-review-bot/commit/ef7b14d26e276cff7cd39deac553bd13c3476afd))
+
 ## [0.11.0](https://github.com/divmora/code-review-bot/compare/v0.10.0...v0.11.0) (2026-12-12)
 
 
