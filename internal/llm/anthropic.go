@@ -94,6 +94,10 @@ func (c *anthropicClient) Complete(ctx context.Context, req Request) (*Response,
 		StopReason: out.StopReason,
 		Usage:      Usage{InputTokens: out.Usage.InputTokens, OutputTokens: out.Usage.OutputTokens},
 	}
+	// A forced tool call cut off by max_tokens carries partial input.
+	if err := truncated(c.Name(), req, c.cfg.MaxTokens, out.StopReason, out.Usage.OutputTokens); err != nil {
+		return nil, err
+	}
 	var text strings.Builder
 	for _, b := range out.Content {
 		switch b.Type {

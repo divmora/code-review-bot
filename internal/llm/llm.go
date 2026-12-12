@@ -63,6 +63,10 @@ type Response struct {
 	Model      string
 	StopReason string
 	Usage      Usage
+	// TruncatedRetries counts requests that hit the output limit before
+	// this answer and were sent again with a higher one (see
+	// WithLongerOutput).
+	TruncatedRetries int
 }
 
 // Client is implemented by every provider.

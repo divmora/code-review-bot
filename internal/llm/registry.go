@@ -36,10 +36,15 @@ type ModelConfig struct {
 	Region     string `yaml:"region,omitempty" json:"region,omitempty"`
 	AWSProfile string `yaml:"aws_profile,omitempty" json:"aws_profile,omitempty"`
 
-	MaxTokens   int           `yaml:"max_tokens,omitempty" json:"max_tokens,omitempty"`
-	Temperature *float64      `yaml:"temperature,omitempty" json:"temperature,omitempty"`
-	Timeout     time.Duration `yaml:"timeout,omitempty" json:"timeout,omitempty"`
-	MaxRetries  int           `yaml:"max_retries,omitempty" json:"max_retries,omitempty"`
+	MaxTokens int `yaml:"max_tokens,omitempty" json:"max_tokens,omitempty"`
+	// MaxTokensCap bounds the retries of a truncated answer: a call that
+	// stops at its output limit is sent again with twice the limit, up to
+	// this cap. 0 means twice MaxTokens; a value at or below MaxTokens
+	// turns the retry off.
+	MaxTokensCap int           `yaml:"max_tokens_cap,omitempty" json:"max_tokens_cap,omitempty"`
+	Temperature  *float64      `yaml:"temperature,omitempty" json:"temperature,omitempty"`
+	Timeout      time.Duration `yaml:"timeout,omitempty" json:"timeout,omitempty"`
+	MaxRetries   int           `yaml:"max_retries,omitempty" json:"max_retries,omitempty"`
 
 	// StructuredOutput controls how JSON output is requested from
 	// OpenAI-compatible servers: "json_schema", "json_object" or "prompt".
@@ -89,7 +94,8 @@ func Providers() []string {
 	return out
 }
 
-// New builds a client with retries for one model config.
+// New builds a client with retries for one model config. A truncated
+// answer is retried with a higher output limit (see WithLongerOutput).
 func New(cfg ModelConfig, logger *slog.Logger) (Client, error) {
 	if logger == nil {
 		logger = slog.Default()
@@ -120,7 +126,11 @@ func New(cfg ModelConfig, logger *slog.Logger) (Client, error) {
 	if retries < 0 {
 		retries = 0
 	}
-	return WithRetry(c, retries, logger), nil
+	maxCap := cfg.MaxTokensCap
+	if maxCap == 0 {
+		maxCap = 2 * cfg.MaxTokens
+	}
+	return WithLongerOutput(WithRetry(c, retries, logger), cfg.MaxTokens, maxCap, logger), nil
 }
 
 // NewChain builds a primary client with ordered fallbacks. If the primary

@@ -121,6 +121,7 @@
         <tr><td><code>headers</code></td><td></td><td>Extra HTTP headers, e.g. for a gateway.</td></tr>
         <tr><td><code>region</code>, <code>aws_profile</code></td><td>AWS default chain</td><td>Bedrock only.</td></tr>
         <tr><td><code>max_tokens</code></td><td><code>8192</code></td><td>Output token limit per call.</td></tr>
+        <tr><td><code>max_tokens_cap</code></td><td>2 × <code>max_tokens</code></td><td>A call cut off at its output limit is sent again with twice the limit, up to this cap. Set it to <code>max_tokens</code> to turn that off. A review batch still cut off is split in two and reviewed again; see <code>truncated</code> and <code>llm_calls</code> in the JSON output.</td></tr>
         <tr><td><code>temperature</code></td><td>the provider's</td><td>Sampling temperature.</td></tr>
         <tr><td><code>timeout</code></td><td><code>5m</code></td><td>Per call.</td></tr>
         <tr><td><code>max_retries</code></td><td><code>3</code></td><td>Retries with backoff; <code>-1</code> for none.</td></tr>

@@ -178,6 +178,8 @@ Every review rates the change from **1 to 100** on **Quality**, **Security** and
 
 The walkthrough step gives the scores. A field the model gets wrong there (a string where a list belongs, say) is ignored and the rest kept. If the walkthrough fails or gives no scores, the review has **no scores** rather than guessed ones: the JSON result leaves `scores` out and says why in `scores_note`, labels are left as they are, and the previous review's scores are kept for the next one to anchor to.
 
+A model answer cut off at its output limit (`max_tokens`; reasoning models and large batches hit it most) is not taken as a complete review. The call is sent again with twice the limit, up to the model's `max_tokens_cap` (default twice `max_tokens`); a review batch still cut off is split in two and each half reviewed again. The walkthrough uses the model's `max_tokens` instead of a fixed 4,096. The JSON result lists every model call with its `stop_reason` in `llm_calls`, and each cut-off answer, with what was done about it, in `truncated` (also shown in the summary's details), so you can tune `max_tokens` and `review.batch_tokens`.
+
 With `--post --score-labels` the scores are also set as labels on the PR/MR, replacing earlier scores:
 - GitLab: scoped labels, `Quality Score::85`;
 - GitHub: `Quality Score: 85`.

@@ -334,6 +334,13 @@ func SummaryMarkdown(res *Result, opts SummaryOptions) string {
 		}
 		b.WriteString("\n</details>\n")
 	}
+	if len(res.Truncated) > 0 {
+		b.WriteString("\n<details>\n<summary>Model output cut off at max_tokens</summary>\n\n")
+		for _, t := range res.Truncated {
+			fmt.Fprintf(&b, "- %s\n", escapeInline(truncate(t, 300)))
+		}
+		b.WriteString("\nRaise the model's `max_tokens` / `max_tokens_cap` or lower `review.batch_tokens`.\n\n</details>\n")
+	}
 	if len(res.Errors) > 0 {
 		b.WriteString("\n**Warnings** (the review may be incomplete):\n")
 		for _, e := range res.Errors {
@@ -412,6 +419,13 @@ func Markdown(res *Result) string {
 		}
 		b.WriteString("\n")
 	}
+	if len(res.Truncated) > 0 {
+		b.WriteString("## Model output cut off at max_tokens\n\n")
+		for _, t := range res.Truncated {
+			b.WriteString("- " + t + "\n")
+		}
+		b.WriteString("\n")
+	}
 	if len(res.Errors) > 0 {
 		b.WriteString("## Warnings\n\n")
 		for _, e := range res.Errors {
@@ -463,6 +477,9 @@ func Text(res *Result, color bool) string {
 			}
 		}
 		b.WriteString("\n")
+	}
+	for _, t := range res.Truncated {
+		b.WriteString(paint("33", "truncated: ") + t + "\n")
 	}
 	for _, e := range res.Errors {
 		b.WriteString(paint("33", "warning: ") + e + "\n")

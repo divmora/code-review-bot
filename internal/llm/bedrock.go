@@ -151,6 +151,9 @@ func (c *bedrockClient) converse(ctx context.Context, req Request, forced, syste
 		in := aws.ToInt32(out.Usage.InputTokens) + aws.ToInt32(out.Usage.CacheReadInputTokens) + aws.ToInt32(out.Usage.CacheWriteInputTokens)
 		resp.Usage = Usage{InputTokens: int(in), OutputTokens: int(aws.ToInt32(out.Usage.OutputTokens)), CachedInputTokens: int(aws.ToInt32(out.Usage.CacheReadInputTokens))}
 	}
+	if err := truncated(c.Name(), req, c.cfg.MaxTokens, resp.StopReason, resp.Usage.OutputTokens); err != nil {
+		return nil, err
+	}
 	msg, ok := out.Output.(*types.ConverseOutputMemberMessage)
 	if !ok {
 		return nil, fmt.Errorf("bedrock: unexpected output type %T", out.Output)

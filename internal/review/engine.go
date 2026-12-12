@@ -121,8 +121,14 @@ type Result struct {
 	Reviewed      []string      `json:"reviewed"`
 	Unchanged     []string      `json:"unchanged,omitempty"` // skipped by incremental review
 	Skipped       []SkippedFile `json:"skipped,omitempty"`
-	Errors        []string      `json:"errors,omitempty"`     // failed batches (partial review)
-	Guidelines    []string      `json:"guidelines,omitempty"` // guideline files used
+	Errors        []string      `json:"errors,omitempty"` // failed batches (partial review)
+	// Truncated lists the model calls whose answer was cut off at
+	// max_tokens and what was done about it (a retry with a higher limit,
+	// a split batch), so operators can tune max_tokens and batch_tokens.
+	Truncated []string `json:"truncated,omitempty"`
+	// LLMCalls are the review's model calls with their stop reasons.
+	LLMCalls   []LLMCall `json:"llm_calls,omitempty"`
+	Guidelines []string  `json:"guidelines,omitempty"` // guideline files used
 	// ConfigChanges lists review config / guideline files this PR edits.
 	// Their new versions apply only after merge (rules come from the target).
 	ConfigChanges []string `json:"config_changes,omitempty"`
@@ -252,6 +258,13 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 		log = slog.Default()
 	}
 	res := &Result{FileSummaries: map[string]string{}, Model: e.LLM.Name()}
+	calls := &callLog{}
+	ctx = withCallLog(ctx, calls)
+	defer func() {
+		calls.mu.Lock()
+		defer calls.mu.Unlock()
+		res.LLMCalls, res.Truncated = calls.calls, calls.truncated
+	}()
 	if in.PR != nil {
 		res.HeadSHA, res.BaseSHA = in.PR.HeadSHA, in.PR.BaseSHA
 	}
@@ -307,11 +320,6 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 	system := buildSystem(in.Repo, in.Guidelines)
 	prHeader := prContext(in.PR)
 
-	type batchResult struct {
-		out   *reviewOutput
-		usage llm.Usage
-		err   error
-	}
 	// With review.passes > 1 each batch is reviewed several times
 	// independently; the findings are merged (and deduplicated) below.
 	passes := min(max(e.Limits.Passes, 1), 3)
@@ -326,36 +334,15 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 			select {
 			case sem <- struct{}{}:
 			case <-ctx.Done():
-				results[i*passes+pass].err = ctx.Err()
+				results[i*passes+pass].fails = []batchFail{{units: b, err: ctx.Err()}}
 				return
 			}
 			defer func() { <-sem }()
-			var user strings.Builder
-			user.WriteString(prHeader)
-			for _, u := range b {
-				user.WriteString(u.text)
+			label := fmt.Sprintf("batch %d", i+1)
+			if passes > 1 {
+				label += fmt.Sprintf(" pass %d", pass+1)
 			}
-			if pass == 0 {
-				user.WriteString("\nReview the files above and submit your findings.")
-			} else {
-				user.WriteString("\nReview the files above independently and submit your findings. Another reviewer looked at them too; " +
-					"assume they missed something: check every changed line for bugs, edge cases, error handling and security issues.")
-			}
-			resp, err := e.LLM.Complete(ctx, llm.Request{
-				System:   system,
-				Messages: []llm.Message{{Role: llm.User, Content: user.String()}},
-				Schema:   reviewSchema,
-			})
-			if err != nil {
-				results[i*passes+pass].err = err
-				return
-			}
-			var out reviewOutput
-			if err := json.Unmarshal(resp.JSON, &out); err != nil {
-				results[i*passes+pass].err = fmt.Errorf("decode review JSON: %w", err)
-				return
-			}
-			results[i*passes+pass] = batchResult{out: &out, usage: resp.Usage}
+			results[i*passes+pass] = e.reviewUnits(ctx, system, prHeader, b, pass, label)
 		}(i, pass, b)
 	}
 	wg.Wait()
@@ -363,52 +350,51 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 	failed := 0 // batches where every pass failed
 	for j, r := range results {
 		i := j / passes
-		if r.err != nil {
+		if len(r.fails) > 0 {
 			batchFailed := true
 			for k := i * passes; k < (i+1)*passes; k++ {
-				batchFailed = batchFailed && results[k].err != nil
+				batchFailed = batchFailed && len(results[k].outs) == 0
 			}
 			if batchFailed && j%passes == passes-1 {
 				failed++
-			}
-			paths := make([]string, 0, len(batches[i]))
-			for _, u := range batches[i] {
-				paths = append(paths, u.file.Path)
 			}
 			label := fmt.Sprintf("batch %d", i+1)
 			if passes > 1 {
 				label += fmt.Sprintf(" pass %d", j%passes+1)
 			}
-			res.Errors = append(res.Errors, fmt.Sprintf("%s (%s): %v", label, strings.Join(uniq(paths), ", "), r.err))
-			log.Error("review batch failed", "batch", i+1, "error", r.err)
-			continue
+			for _, fe := range r.fails {
+				res.Errors = append(res.Errors, fmt.Sprintf("%s (%s): %v", firstNonEmpty(fe.label, label), strings.Join(unitPaths(fe.units), ", "), fe.err))
+				log.Error("review batch failed", "batch", firstNonEmpty(fe.label, label), "error", fe.err)
+			}
 		}
 		res.Usage.InputTokens += r.usage.InputTokens
 		res.Usage.OutputTokens += r.usage.OutputTokens
 		res.Usage.CachedInputTokens += r.usage.CachedInputTokens
-		for _, fs := range r.out.Files {
-			p := normPath(fs.Path)
-			if _, ok := byPath[p]; !ok || strings.TrimSpace(fs.Summary) == "" {
-				continue
+		for _, out := range r.outs {
+			for _, fs := range out.Files {
+				p := normPath(fs.Path)
+				if _, ok := byPath[p]; !ok || strings.TrimSpace(fs.Summary) == "" {
+					continue
+				}
+				if prev := res.FileSummaries[p]; prev != "" && !strings.Contains(prev, fs.Summary) {
+					res.FileSummaries[p] = prev + " " + strings.TrimSpace(fs.Summary)
+				} else {
+					res.FileSummaries[p] = strings.TrimSpace(fs.Summary)
+				}
 			}
-			if prev := res.FileSummaries[p]; prev != "" && !strings.Contains(prev, fs.Summary) {
-				res.FileSummaries[p] = prev + " " + strings.TrimSpace(fs.Summary)
-			} else {
-				res.FileSummaries[p] = strings.TrimSpace(fs.Summary)
+			for _, c := range out.Comments {
+				f, ok := byPath[normPath(c.Path)]
+				if !ok {
+					res.Dropped++
+					continue
+				}
+				fd, ok := validate(f, rawComment{int(c.StartLine), int(c.EndLine), c.Severity, c.Category, c.Title, c.Body, c.Suggestion, float64(c.Confidence), c.Kind})
+				if !ok {
+					res.Dropped++
+					continue
+				}
+				findings = append(findings, fd)
 			}
-		}
-		for _, c := range r.out.Comments {
-			f, ok := byPath[normPath(c.Path)]
-			if !ok {
-				res.Dropped++
-				continue
-			}
-			fd, ok := validate(f, rawComment{int(c.StartLine), int(c.EndLine), c.Severity, c.Category, c.Title, c.Body, c.Suggestion, float64(c.Confidence), c.Kind})
-			if !ok {
-				res.Dropped++
-				continue
-			}
-			findings = append(findings, fd)
 		}
 	}
 	if ctx.Err() != nil {
@@ -1097,11 +1083,13 @@ func (e *Engine) walkthrough(ctx context.Context, res *Result, in Input, files [
 	if in.Repo.Language != "" && !strings.EqualFold(in.Repo.Language, "english") {
 		system += "\nWrite in " + in.Repo.Language + "."
 	}
-	resp, err := e.LLM.Complete(ctx, llm.Request{
-		System:    system,
-		Messages:  []llm.Message{{Role: llm.User, Content: b.String()}},
-		Schema:    summarySchema,
-		MaxTokens: 4096,
+	// The model's max_tokens (not a fixed 4096): on large changes the
+	// summary, cohorts and highlights are long, and reasoning models spend
+	// output tokens before they answer.
+	resp, err := complete(ctx, e.LLM, "walkthrough", llm.Request{
+		System:   system,
+		Messages: []llm.Message{{Role: llm.User, Content: b.String()}},
+		Schema:   summarySchema,
 	})
 	var out summaryOutput
 	var dropped []string
@@ -1252,4 +1240,73 @@ func uniq(in []string) []string {
 		}
 	}
 	return out
+}
+
+// batchResult is what one review batch (one pass) produced. A batch whose
+// output was cut off at max_tokens is split, so it can have answers from
+// some parts and failures from others.
+type batchResult struct {
+	outs  []*reviewOutput
+	usage llm.Usage
+	fails []batchFail
+}
+
+type batchFail struct {
+	label string // part label ("batch 2.1") when the batch was split
+	units []unit
+	err   error
+}
+
+// reviewUnits reviews one batch. When the model's answer is cut off at
+// max_tokens (after the client's own retries with a higher limit), the
+// batch is split in two and each half is reviewed on its own, down to
+// single units: fewer files per call means fewer findings to write.
+func (e *Engine) reviewUnits(ctx context.Context, system, prHeader string, b []unit, pass int, label string) batchResult {
+	var user strings.Builder
+	user.WriteString(prHeader)
+	for _, u := range b {
+		user.WriteString(u.text)
+	}
+	if pass == 0 {
+		user.WriteString("\nReview the files above and submit your findings.")
+	} else {
+		user.WriteString("\nReview the files above independently and submit your findings. Another reviewer looked at them too; " +
+			"assume they missed something: check every changed line for bugs, edge cases, error handling and security issues.")
+	}
+	resp, err := complete(ctx, e.LLM, "review "+label, llm.Request{
+		System:   system,
+		Messages: []llm.Message{{Role: llm.User, Content: user.String()}},
+		Schema:   reviewSchema,
+	})
+	if errors.Is(err, llm.ErrTruncated) && len(b) > 1 && ctx.Err() == nil {
+		mid := len(b) / 2
+		callLogFrom(ctx).note(fmt.Sprintf("review %s: split into %s.1 (%d unit(s)) and %s.2 (%d unit(s)) and reviewed again", label, label, mid, label, len(b)-mid))
+		r1 := e.reviewUnits(ctx, system, prHeader, b[:mid], pass, label+".1")
+		r2 := e.reviewUnits(ctx, system, prHeader, b[mid:], pass, label+".2")
+		return batchResult{
+			outs: append(r1.outs, r2.outs...),
+			usage: llm.Usage{
+				InputTokens:       r1.usage.InputTokens + r2.usage.InputTokens,
+				OutputTokens:      r1.usage.OutputTokens + r2.usage.OutputTokens,
+				CachedInputTokens: r1.usage.CachedInputTokens + r2.usage.CachedInputTokens,
+			},
+			fails: append(r1.fails, r2.fails...),
+		}
+	}
+	if err != nil {
+		return batchResult{fails: []batchFail{{label: label, units: b, err: err}}}
+	}
+	var out reviewOutput
+	if err := json.Unmarshal(resp.JSON, &out); err != nil {
+		return batchResult{usage: resp.Usage, fails: []batchFail{{label: label, units: b, err: fmt.Errorf("decode review JSON: %w", err)}}}
+	}
+	return batchResult{outs: []*reviewOutput{&out}, usage: resp.Usage}
+}
+
+func unitPaths(us []unit) []string {
+	paths := make([]string, 0, len(us))
+	for _, u := range us {
+		paths = append(paths, u.file.Path)
+	}
+	return uniq(paths)
 }

@@ -313,7 +313,7 @@ func (e *Engine) labels(ctx context.Context, res *Result, in Input) {
 		// never flips labels.
 		picked, lr.Reused = li.Prev, true
 	} else {
-		resp, err := e.LLM.Complete(ctx, llm.Request{
+		resp, err := complete(ctx, e.LLM, "labels", llm.Request{
 			System:    labelSystem,
 			Messages:  []llm.Message{{Role: llm.User, Content: labelPrompt(res, in, cands)}},
 			Schema:    labelSchema,
