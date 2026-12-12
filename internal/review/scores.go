@@ -32,7 +32,12 @@ const scoreRubric = `- scores: rate the change from 1 to 100 on three axes, judg
   quality (correctness, edge cases, error handling, tests), security (vulnerabilities, secrets, access control,
   data exposure; 100 if the change has no security impact), maintainability (readability, structure, duplication,
   naming, documentation). 90-100: excellent, nothing to fix. 75-89: good, minor issues. 50-74: real problems that
-  should be fixed before merging. Below 50: serious defects. Be consistent with the findings you are given.`
+  should be fixed before merging. Below 50: serious defects.
+  Base each score on the findings you are given (they are final: the verifier has already removed the false ones).
+  An axis with no finding scores 85 or more; with only minor findings, 55-88; with a major finding, 30-70; with a
+  critical finding, 40 or less. Use the whole band: rate a small clean change higher than a large one with nits,
+  and do not give every PR the same numbers.
+- score_reasons: for any score below 80, name the findings behind it in a few words.`
 
 // scoreCaps limits scores by the findings: a PR with a critical security
 // finding cannot score high on security, whatever the model says.
@@ -68,26 +73,43 @@ func scoreCaps(fs []Finding) Scores {
 	return c
 }
 
-// scoreFloors raises scores the findings do not support: a dimension with no
-// remaining issue of at least minor severity (questions and findings the
-// verifier removed do not count) scores at least 85, so a disputed or
-// speculative finding cannot drag a score down on its own.
+// scoreFloors raises scores the findings do not support (issue #70): a
+// score can't fall below what its worst remaining finding warrants. With
+// no issue of at least minor severity (questions and findings the
+// verifier removed do not count) a dimension scores at least 85, with only
+// minor ones at least 55, with a major one at least 30. Only a critical
+// finding allows any score. A disputed or speculative finding cannot drag
+// a score down on its own, and a minor nit cannot sink one.
 func scoreFloors(fs []Finding) Scores {
-	f := Scores{Quality: 85, Security: 85, Maintainability: 85}
-	for _, x := range fs {
-		if x.Kind == KindQuestion || !x.Severity.AtLeast(Minor) {
+	worst := worstBy(fs)
+	floor := func(k string) int {
+		switch worst[k] {
+		case Critical:
+			return 1
+		case Major:
+			return 30
+		case Minor:
+			return 55
+		}
+		return 85
+	}
+	return Scores{Quality: floor("quality"), Security: floor("security"), Maintainability: floor("maintainability")}
+}
+
+// worstBy is the worst severity of the findings that affect each score
+// (minor or worse, not questions), by score key.
+func worstBy(fs []Finding) map[string]Severity {
+	out := map[string]Severity{}
+	for _, f := range fs {
+		if f.Kind == KindQuestion || !f.Severity.AtLeast(Minor) {
 			continue
 		}
-		switch x.Category {
-		case "security":
-			f.Security = 1
-		case "maintainability", "style", "docs":
-			f.Maintainability = 1
-		default:
-			f.Quality = 1
+		k := dimensionOf(f.Category)
+		if severityRank[f.Severity] > severityRank[out[k]] {
+			out[k] = f.Severity
 		}
 	}
-	return f
+	return out
 }
 
 // finalScores applies the floors, then the caps.
@@ -270,4 +292,84 @@ type carriedScores struct {
 	Scores Scores
 	SHA    string
 	Open   map[string]int
+}
+
+// ScoreBasis is what a score rests on (issue #70): the findings in its
+// dimension that count towards it, by severity, and where they are, so a
+// low score with no inline comment on this commit can be explained.
+type ScoreBasis struct {
+	Name  string `json:"name"` // Quality, Security, Maintainability
+	Score int    `json:"score"`
+	// Findings counts the findings behind the score by severity (minor or
+	// worse, not questions).
+	Findings map[Severity]int `json:"findings,omitempty"`
+	// New are this review's inline findings, Overflow those beyond
+	// max_comments (not posted inline), Repeated those already commented on
+	// the PR, Carried earlier findings whose code didn't change.
+	New      int `json:"new,omitempty"`
+	Overflow int `json:"overflow,omitempty"`
+	Repeated int `json:"repeated,omitempty"`
+	Carried  int `json:"carried,omitempty"`
+	// Reason is the model's explanation, when it gave one.
+	Reason string `json:"reason,omitempty"`
+}
+
+// scoreBasis explains each score from the findings behind it.
+func scoreBasis(res *Result, reasons map[string]string) []ScoreBasis {
+	if res.Scores == nil {
+		return nil
+	}
+	out := make([]ScoreBasis, 0, len(scoreDimensions))
+	for _, d := range scoreDimensions {
+		k := d[0]
+		b := ScoreBasis{Name: d[1], Score: res.Scores.getKey(k), Reason: strings.TrimSpace(reasons[k])}
+		if len(b.Reason) > 200 {
+			b.Reason = b.Reason[:200]
+		}
+		count := func(fs []Finding, n *int) {
+			for _, f := range fs {
+				if !affectsScore(f) || dimensionOf(f.Category) != k {
+					continue
+				}
+				if b.Findings == nil {
+					b.Findings = map[Severity]int{}
+				}
+				b.Findings[f.Severity]++
+				*n++
+			}
+		}
+		count(res.Findings, &b.New)
+		count(res.Overflow, &b.Overflow)
+		count(res.Repeated, &b.Repeated)
+		count(res.Carried, &b.Carried)
+		out = append(out, b)
+	}
+	return out
+}
+
+// Explain says, in one line, which findings a score rests on.
+func (b ScoreBasis) Explain() string {
+	var sev []string
+	for _, s := range []Severity{Critical, Major, Minor} {
+		if n := b.Findings[s]; n > 0 {
+			sev = append(sev, fmt.Sprintf("%d %s", n, s))
+		}
+	}
+	if len(sev) == 0 {
+		return "no finding supports it"
+	}
+	out := strings.Join(sev, ", ")
+	var where []string
+	for _, w := range []struct {
+		n    int
+		what string
+	}{{b.New, "commented on now"}, {b.Repeated, "already commented on earlier"}, {b.Carried, "from an earlier review, code unchanged"}, {b.Overflow, "not posted inline, over max_comments"}} {
+		if w.n > 0 {
+			where = append(where, fmt.Sprintf("%d %s", w.n, w.what))
+		}
+	}
+	if len(where) > 0 {
+		out += " (" + strings.Join(where, "; ") + ")"
+	}
+	return out
 }

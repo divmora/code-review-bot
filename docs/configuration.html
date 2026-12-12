@@ -149,6 +149,7 @@
         <tr><td><code>approve.enabled</code></td><td><code>false</code></td><td>Approve PRs that pass, with <code>--post</code>. <code>--approve</code> turns it on, <code>--approve=false</code> off, for one run.</td></tr>
         <tr><td><code>approve.block</code></td><td><code>major</code></td><td>Lowest severity that blocks approval: <code>critical</code>, <code>major</code>, <code>minor</code>, <code>nitpick</code> or <code>none</code>.</td></tr>
         <tr><td><code>approve.min_score</code></td><td><code>0</code></td><td>Also need every score at least this high (1–100); <code>0</code> ignores scores.</td></tr>
+        <tr><td><code>approve.min_security_score</code></td><td><code>50</code></td><td>Also need the Security score at least this high, even when no finding blocks; <code>0</code> turns it off.</td></tr>
         <tr><td><code>approve.withdraw</code></td><td><code>true</code></td><td>Withdraw the bot's earlier approval when a later review doesn't pass.</td></tr>
         <tr><td><code>commands</code></td><td><code>false</code></td><td>List the <code>@bot</code> chat commands in the summary footer. Only when a webhook service (the console) answers them.</td></tr>
         <tr><td><code>defaults</code></td><td></td><td>Any <a href="#repo">review setting</a>: the starting point for every repository.</td></tr>

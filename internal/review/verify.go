@@ -33,7 +33,9 @@ For every verdict give confidence 0..1: how sure you are of the verdict itself.
 A finding that says the change makes a check, validation or permission more permissive (skips rows, broader matching,
 a fallback, a removed condition, a failure that now passes) is not a false positive just because the change looks
 deliberate: unless the PR description or a code comment explicitly says the relaxation is intended, verdict "question".
-You may adjust severity when the reviewer over- or under-stated it.
+You may adjust severity when the reviewer over- or under-stated it. Major means a real bug or significant risk on a path
+normal use takes ("do not merge yet"); an edge-case bug, missing tests or a maintainability problem is minor; style and
+naming are nitpicks. Reviewers tend to overstate: lower a severity the code does not support.
 
 Then look for a clearly missed MAJOR or CRITICAL issue in the changed lines, especially in access rules, routing, roles
 and ownership: check every actor the rule must cover, including privileged or admin accounts and users acting on their

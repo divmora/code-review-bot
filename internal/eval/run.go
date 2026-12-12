@@ -74,6 +74,9 @@ type ModelResult struct {
 	// issues: findings there are all false positives.
 	CleanRuns           int `json:"clean_runs"`
 	CleanFalsePositives int `json:"clean_false_positives"`
+	// SeverityMix counts the findings by severity (questions apart) over
+	// all runs, to spot a model that inflates severities (issue #70).
+	SeverityMix map[string]int `json:"severity_mix"`
 
 	InputTokens       int `json:"input_tokens"`
 	OutputTokens      int `json:"output_tokens"`
@@ -104,8 +107,10 @@ type CaseRun struct {
 	Score   Score     `json:"score"`
 	Usage   llm.Usage `json:"usage"`
 	Seconds float64   `json:"seconds"`
-	Errors  []string  `json:"errors,omitempty"` // failed batches, verify error
-	Error   string    `json:"error,omitempty"`  // the run failed
+	// SeverityMix counts this run's findings by severity.
+	SeverityMix map[string]int `json:"severity_mix,omitempty"`
+	Errors      []string       `json:"errors,omitempty"` // failed batches, verify error
+	Error       string         `json:"error,omitempty"`  // the run failed
 
 	partial, verifyErr bool
 }
@@ -205,6 +210,12 @@ func runModel(ctx context.Context, m Model, cases []*Case, opt Options) (*ModelR
 		if r.verifyErr {
 			mr.VerifyErrors++
 		}
+		if mr.SeverityMix == nil {
+			mr.SeverityMix = map[string]int{}
+		}
+		for k, v := range r.SeverityMix {
+			mr.SeverityMix[k] += v
+		}
 		s := r.Score
 		mr.Expected += s.Expected
 		mr.Found += len(s.Found)
@@ -268,6 +279,7 @@ func runCase(ctx context.Context, eng *review.Engine, c *Case, run int, opt Opti
 		r.Errors = append(r.Errors, "verify: "+v.Error)
 	}
 	findings := append(append([]review.Finding{}, res.Findings...), res.Overflow...)
+	r.SeverityMix = res.SeverityMix
 	r.Score = ScoreFindings(c, findings, opt.LineSlack)
 	return r
 }

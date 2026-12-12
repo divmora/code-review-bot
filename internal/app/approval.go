@@ -18,6 +18,9 @@ type Approval struct {
 	Block review.Severity
 	// MinScore, when above 0, also needs every score at least this high.
 	MinScore int
+	// MinSecurity, when above 0, also needs the security score at least
+	// this high (issue #70).
+	MinSecurity int
 	// Withdraw removes the bot's earlier approval when a review doesn't
 	// pass, and when it can't decide (too large, part of it failed) about
 	// a head it hadn't reviewed before: an approval must not outlive the
@@ -74,7 +77,7 @@ func (a Approval) Decide(res *review.Result) (verdict, reason string) {
 		return verdictUnknown, fmt.Sprintf("%d changed file(s) weren't reviewed: %s; exclude files you accept unreviewed in the base branch's path_filters",
 			n, strings.Join(names, ", "))
 	}
-	if a.MinScore > 0 {
+	if a.MinScore > 0 || a.MinSecurity > 0 {
 		if res.Scores == nil {
 			return verdictUnknown, "the review gave no scores"
 		}
@@ -83,15 +86,24 @@ func (a Approval) Decide(res *review.Result) (verdict, reason string) {
 				return verdictBlock, fmt.Sprintf("%s score %d is below %d", n, v, a.MinScore)
 			}
 		}
+		if v := res.Scores.Security; v < a.MinSecurity {
+			return verdictBlock, fmt.Sprintf("Security score %d is below %d", v, a.MinSecurity)
+		}
 	}
-	if a.Block == "" {
+	var parts []string
+	if a.Block != "" {
+		parts = append(parts, "no findings at "+string(a.Block)+" or above")
+	}
+	if a.MinScore > 0 {
+		parts = append(parts, fmt.Sprintf("every score at least %d", a.MinScore))
+	}
+	if a.MinSecurity > a.MinScore {
+		parts = append(parts, fmt.Sprintf("security score at least %d", a.MinSecurity))
+	}
+	if len(parts) == 0 {
 		return verdictPass, "reviewed"
 	}
-	reason = "no findings at " + string(a.Block) + " or above"
-	if a.MinScore > 0 {
-		reason += fmt.Sprintf(", every score at least %d", a.MinScore)
-	}
-	return verdictPass, reason
+	return verdictPass, strings.Join(parts, ", ")
 }
 
 // unreviewed counts the skipped files that keep the bot from approving,
