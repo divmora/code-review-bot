@@ -148,7 +148,7 @@ func (g *fakeGitHub) handler(t *testing.T) http.Handler {
 			}
 			g.singles = append(g.singles, body)
 			g.inline = append(g.inline, body["body"].(string))
-			fmt.Fprintf(w, `{"html_url":"https://github.com/o/r/pull/7#discussion_r%d"}`, len(g.singles))
+			_, _ = fmt.Fprintf(w, `{"html_url":"https://github.com/o/r/pull/7#discussion_r%d"}`, len(g.singles))
 		case r.Method == "POST" && p == "/repos/o/r/issues/7/comments":
 			g.issueNotes = append(g.issueNotes, body["body"].(string))
 			g.summary, g.summaryID = body["body"].(string), 99
