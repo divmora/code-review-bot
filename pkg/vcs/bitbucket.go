@@ -303,8 +303,14 @@ func (b *BitbucketClient) bbContent(ref Ref, body string) map[string]string {
 func (b *BitbucketClient) PostInline(ctx context.Context, pr *PR, _ string, comments []Comment) ([]Comment, error) {
 	var rejected []Comment
 	for i, c := range comments {
+		text := c.Body
+		if pr.HeadSHA != "" {
+			// Bitbucket doesn't say which commit a comment was made on:
+			// Feedback needs it to tell whether the lines changed later.
+			text = strings.TrimRight(text, "\n") + "\n\n" + CommitTag(pr.HeadSHA)
+		}
 		body := map[string]any{
-			"content": b.bbContent(pr.Ref, c.Body),
+			"content": b.bbContent(pr.Ref, text),
 			"inline":  map[string]any{"path": c.Path, "to": c.Line},
 		}
 		var posted struct {

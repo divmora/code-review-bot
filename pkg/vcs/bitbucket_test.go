@@ -156,7 +156,8 @@ func TestBitbucketClient(t *testing.T) {
 	}
 	inl := f.posted[0]["inline"].(map[string]any)
 	raw := f.posted[0]["content"].(map[string]any)["raw"].(string)
-	if inl["path"] != "app.go" || inl["to"].(float64) != 4 || strings.Contains(raw, "<!--") || !strings.Contains(raw, "[//]: # (codereview:fp=abc2)") {
+	if inl["path"] != "app.go" || inl["to"].(float64) != 4 || strings.Contains(raw, "<!--") || !strings.Contains(raw, "[//]: # (codereview:fp=abc2)") ||
+		taggedCommit(fromBitbucketMarkdown(raw)) != pr.HeadSHA {
 		t.Errorf("inline post = %v", f.posted[0])
 	}
 	if err := c.UpsertSummary(ctx, pr, st, SummaryMarker+"\nnew"); err != nil {
