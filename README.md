@@ -335,6 +335,16 @@ Symbols are found with patterns for Go, Python, JavaScript/TypeScript, Java, Kot
 
 Names too generic to tell their uses apart (more than 200 matches, more than two definitions, or common names such as `Get` and `String`) are skipped, and so are paths excluded by `path_filters` or ignored by default (vendored, generated). Lines that look like credentials are hidden. Up to `max_symbols` (16) symbols are looked up per review, and each prompt gets at most `max_tokens` (6000) of related code, never taking a batch past `batch_tokens`. The JSON result's `cross_file` reports where symbols were looked up and how many call sites and definitions were found. Turn it off with `review.cross_file.enabled: false`.
 
+### Changes split across files of the same PR
+
+A large PR is reviewed in several batches, so a finding can say something is missing (a route not registered, a function not defined, a migration not added) when another file of the same PR adds it. Three checks catch that:
+
+- files whose added lines reference each other (one defines a function or class another names, or both use the same path or URI literal) go in the same batch when they fit `batch_tokens`, and when a review needs more than one batch, every batch lists all changed files;
+- the verification pass gets the summary of every changed file and, for each finding, the added lines of other changed files that name its identifiers, paths or URIs, and treats a "missing" claim that one of them disproves as a false positive;
+- a "missing" finding the verification pass did not judge (verification off or failed, or a finding it added) whose identifier another changed file adds is posted as a question that points at that file. The JSON result's `cross_checked` counts them.
+
+None of this needs a checkout or configuration.
+
 ## Configuration files and precedence
 
 There are two config files, and both are optional.
