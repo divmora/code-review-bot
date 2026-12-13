@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.13.0](https://github.com/divmora/code-review-bot/compare/v0.12.1...v0.13.0) (2026-12-13)
+
+
+### Features
+
+* **review:** don't post a review when the PR head moved during it ([#82](https://github.com/divmora/code-review-bot/issues/82)) ([851d64d](https://github.com/divmora/code-review-bot/commit/851d64d9f2cea635f79f30d0a62aeeece8b56c9a))
+
 ## [0.12.1](https://github.com/divmora/code-review-bot/compare/v0.12.0...v0.12.1) (2026-12-13)
 
 
