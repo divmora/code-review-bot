@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.1](https://github.com/divmora/code-review-bot/compare/v0.12.0...v0.12.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* **review:** check "X is missing" findings against the rest of the PR ([#80](https://github.com/divmora/code-review-bot/issues/80)) ([1ec62b4](https://github.com/divmora/code-review-bot/commit/1ec62b4cd3dcb29892a8b3d76f003c9f74bdf6af)), closes [#79](https://github.com/divmora/code-review-bot/issues/79)
+
 ## [0.12.0](https://github.com/divmora/code-review-bot/compare/v0.11.0...v0.12.0) (2026-12-12)
 
 
