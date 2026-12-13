@@ -37,6 +37,11 @@ You may adjust severity when the reviewer over- or under-stated it. Major means 
 normal use takes ("do not merge yet"); an edge-case bug, missing tests or a maintainability problem is minor; style and
 naming are nitpicks. Reviewers tend to overstate: lower a severity the code does not support.
 
+A finding that says something is missing, not registered, not defined, not added or never set elsewhere ("the route is
+not registered", "this function is not defined", "no migration adds the column") is a false positive when another
+file changed in this pull request adds it: check <pr_evidence> and <changed_files> before confirming one. If the
+other file is not shown and its summary suggests it may add it, verdict "question".
+
 Then look for a clearly missed MAJOR or CRITICAL issue in the changed lines, especially in access rules, routing, roles
 and ownership: check every actor the rule must cover, including privileged or admin accounts and users acting on their
 own credentials. Add at most 3, only with concrete evidence from the code. Do not repeat existing findings.
@@ -139,6 +144,14 @@ func canDrop(mode string, sev Severity, verdict string, confidence float64) bool
 	}
 }
 
+func keysOf[V any](m map[string]V) map[string]bool {
+	out := make(map[string]bool, len(m))
+	for k := range m {
+		out[k] = true
+	}
+	return out
+}
+
 // verify runs the verification pass over model findings. Deterministic
 // findings (secret scan) are never sent. On error the findings are kept.
 func (e *Engine) verify(ctx context.Context, res *Result, in Input, byPath map[string]*diff.File, contents map[string]string, xf *crossFile, findings []Finding) []Finding {
@@ -181,13 +194,29 @@ func (e *Engine) verify(ctx context.Context, res *Result, in Input, byPath map[s
 		b.WriteString(block)
 		sent = append(sent, p)
 	}
+	// Other changed files, and their added lines that name what a finding
+	// names: a finding about something "missing" may be wrong because
+	// another file of the PR adds it (issue #79).
+	var all []*diff.File
+	for _, p := range sortedKeys(keysOf(byPath)) {
+		all = append(all, byPath[p])
+	}
+	var cands []Finding
+	for _, i := range candidates {
+		cands = append(cands, findings[i])
+	}
+	// Both are small and decide "missing" findings: they get a floor even
+	// when the files above used up the budget.
+	extra := manifestBlock(all, res.FileSummaries, verifyManifestNote, max(4000, (budget-b.Len())/5))
+	extra += evidenceBlock(cands, all, max(4000, (budget-b.Len()-len(extra))/3))
 	// Related code from other files can confirm a finding (a caller left
 	// behind) or disprove it (the callee already handles the case).
 	skip := map[string]bool{}
 	for _, p := range sent {
 		skip[p] = true
 	}
-	b.WriteString(xf.block(sent, skip, (budget-b.Len())/4))
+	b.WriteString(xf.block(sent, skip, (budget-b.Len()-len(extra))/4))
+	b.WriteString(extra)
 	b.WriteString("\n<candidate_findings>\n")
 	for n, i := range candidates {
 		f := findings[i]

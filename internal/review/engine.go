@@ -168,7 +168,11 @@ type Result struct {
 	CrossFile *CrossFileStats `json:"cross_file,omitempty"`
 	// Verification reports the second-pass check of the findings.
 	Verification *Verification `json:"verification,omitempty"`
-	TooLarge     bool          `json:"too_large,omitempty"`
+	// CrossChecked counts findings that said something was missing
+	// although another changed file adds it, and that verification did not
+	// judge: they are posted as questions (issue #79).
+	CrossChecked int  `json:"cross_checked,omitempty"`
+	TooLarge     bool `json:"too_large,omitempty"`
 	// Diagram is the flow diagram (issue #34; nil when none was drawn),
 	// DiagramNote why none was, and DiagramUsage its tokens (also counted
 	// in Usage).
@@ -342,7 +346,7 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 
 	contents := e.fetchContents(ctx, in, files)
 	units := e.buildUnits(in, files, contents)
-	batches := pack(units, e.Limits.BatchTokens)
+	batches := pack(units, e.Limits.BatchTokens, linkGroups(files))
 	xf := e.newCrossFile(ctx, in, files, contents)
 	if xf != nil {
 		res.CrossFile = xf.stats
@@ -351,6 +355,12 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 
 	system := buildSystem(in.Repo, in.Guidelines)
 	prHeader := prContext(in.PR)
+	if len(batches) > 1 {
+		// Each batch sees only some files: list them all, so a batch does
+		// not report as missing what another file adds (issue #79). The
+		// list is the same in every batch, which keeps prompt caching.
+		prHeader += manifestBlock(files, nil, batchManifestNote, max(4000, e.Limits.BatchTokens*4/10))
+	}
 
 	// With review.passes > 1 each batch is reviewed several times
 	// independently; the findings are merged (and deduplicated) below.
@@ -460,6 +470,8 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 		}
 		kept = e.filter(res, in, kept) // fingerprints and dedupes findings the verifier added
 	}
+	crossCheckMissing(res, kept, files)
+	crossCheckMissing(res, res.Repeated, files)
 	e.rankAndCap(res, in, kept)
 	res.SeverityMix = severityMix(append(append([]Finding{}, res.Findings...), res.Overflow...))
 	e.reconcile(res, in)
@@ -690,19 +702,46 @@ func fileBlock(f *diff.File, hunks []diff.Hunk, instr []string, content, part st
 }
 
 // pack groups units into batches under the token budget, keeping files
-// from the same directory together.
-func pack(units []unit, budget int) [][]unit {
-	sort.SliceStable(units, func(i, j int) bool { return units[i].file.Path < units[j].file.Path })
+// from the same directory together, and files that reference each other
+// (groups maps a path to its group's key, see linkGroups) in one batch
+// when the group fits the budget.
+func pack(units []unit, budget int, groups map[string]string) [][]unit {
+	key := func(u unit) string {
+		if g, ok := groups[u.file.Path]; ok {
+			return g
+		}
+		return u.file.Path
+	}
+	sort.SliceStable(units, func(i, j int) bool {
+		if ki, kj := key(units[i]), key(units[j]); ki != kj {
+			return ki < kj
+		}
+		return units[i].file.Path < units[j].file.Path
+	})
 	var out [][]unit
 	var cur []unit
 	size := 0
-	for _, u := range units {
-		if size+u.tokens > budget && len(cur) > 0 {
+	for i := 0; i < len(units); {
+		j, gsize := i, 0
+		for j < len(units) && key(units[j]) == key(units[i]) {
+			gsize += units[j].tokens
+			j++
+		}
+		// Start a new batch for a group that fits on its own but not in
+		// what is left of this one.
+		if gsize <= budget && size+gsize > budget && len(cur) > 0 {
 			out = append(out, cur)
 			cur, size = nil, 0
 		}
-		cur = append(cur, u)
-		size += u.tokens
+		for _, u := range units[i:j] {
+			if size+u.tokens > budget && len(cur) > 0 {
+				out = append(out, cur)
+				cur, size = nil, 0
+			}
+			cur = append(cur, u)
+			size += u.tokens
+		}
+		i = j
 	}
 	if len(cur) > 0 {
 		out = append(out, cur)
