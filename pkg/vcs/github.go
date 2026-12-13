@@ -432,7 +432,7 @@ func (g *GitHubClient) UpdatePR(ctx context.Context, pr *PR, title, description 
 }
 
 func (g *GitHubClient) SetCommitStatus(ctx context.Context, pr *PR, sha string, st CommitStatus) error {
-	state := map[string]string{StatusRunning: "pending", StatusSuccess: "success", StatusFailed: "failure"}[st.State]
+	state := map[string]string{StatusRunning: "pending", StatusSuccess: "success", StatusFailed: "failure", StatusCanceled: "error"}[st.State]
 	if state == "" {
 		return fmt.Errorf("unknown status %q", st.State)
 	}

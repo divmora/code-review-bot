@@ -109,6 +109,12 @@ type Outcome struct {
 	// FailOn is the severity that fails the run (--fail-on, else the
 	// config's fail_on); "" or "none" never fails.
 	FailOn string
+	// Stale says the PR's head moved while the review ran (with Post): the
+	// review was of an outdated commit, so it was not posted, or (when
+	// the head moved after the comments went out) the approval was left
+	// alone. CurrentHead is the head the code host reported then.
+	Stale       bool
+	CurrentHead string
 }
 
 // flagOr is a flag's value when given, else the config's (default false).
@@ -431,6 +437,23 @@ func (r *Runner) Review(ctx context.Context, c vcs.Client, ref vcs.Ref, opts Opt
 		res.ConfigChanges = review.ConfigChanges(changed, r.Cfg.Review.RepoConfigFile, names)
 	}
 	out.Result = res
+	if opts.Post {
+		// The review took a while; a push may have landed meanwhile.
+		// Comments, labels and an approval for an outdated commit would
+		// land on the new head (or next to a review of it), so write none.
+		if head, moved := r.headMoved(ctx, c, ref, pr); moved {
+			out.Stale, out.CurrentHead = true, head
+			r.Logger.Info("pull request head moved during the review; not posting it", "reviewed", pr.HeadSHA, "head", head)
+			if !statusDone {
+				r.setStatus(ctx, c, pr, vcs.StatusCanceled, "Not posted: a newer commit was pushed")
+				statusDone = true
+			}
+			if opts.Approval != nil {
+				out.Approval, out.ApprovalReason = ApprovalStale, staleReason(head)
+			}
+			opts.Post = false
+		}
+	}
 	res.LabelState = prevLabels // labels off: keep what the bot set, for later
 	if in.Labels != nil {
 		r.applyLabels(ctx, c, pr, res, in.Labels, opts.Post)
@@ -489,11 +512,50 @@ func (r *Runner) Review(ctx context.Context, c vcs.Client, ref vcs.Ref, opts Opt
 		}
 	}
 	if opts.Approval != nil {
+		if head, moved := r.headMoved(ctx, c, ref, pr); moved {
+			// Posting took long enough for a push: an approval (or its
+			// withdrawal) is for the new head's own review to decide.
+			out.Stale, out.CurrentHead = true, head
+			out.Approval, out.ApprovalReason = ApprovalStale, staleReason(head)
+			r.Logger.Info("head moved before approving; approval left alone", "reviewed", pr.HeadSHA, "head", head)
+			return out, nil
+		}
 		// The last review was of this same head: an approval then was for it.
 		sameHead := state != nil && state.ReviewedSHA != "" && state.ReviewedSHA == pr.HeadSHA
 		out.Approval, out.ApprovalReason = r.approve(ctx, c, pr, res, *opts.Approval, bot, sameHead)
 	}
 	return out, nil
+}
+
+// headMoved re-reads the PR and reports its head when it is no longer the
+// commit that was reviewed. Local reviews have no remote head, and a
+// failed re-read is logged and treated as unchanged (as before this
+// check), so a flaky API call doesn't lose a finished review.
+func (r *Runner) headMoved(ctx context.Context, c vcs.Client, ref vcs.Ref, pr *vcs.PR) (string, bool) {
+	if pr.HeadSHA == "" || c.Platform() == vcs.Local {
+		return "", false
+	}
+	fresh, err := c.GetPR(ctx, ref)
+	if err != nil {
+		r.Logger.Warn("could not re-read the pull request head before posting", "error", err)
+		return "", false
+	}
+	if fresh.HeadSHA == "" || fresh.HeadSHA == pr.HeadSHA {
+		return "", false
+	}
+	return fresh.HeadSHA, true
+}
+
+// staleReason says why a review of an outdated head was not acted on.
+func staleReason(head string) string {
+	return "a newer commit (" + shortSHA(head) + ") was pushed during the review"
+}
+
+func shortSHA(s string) string {
+	if len(s) > 12 {
+		return s[:12]
+	}
+	return s
 }
 
 // labelState is the label part of the last summary's state (nil without).

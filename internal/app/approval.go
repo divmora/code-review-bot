@@ -36,6 +36,7 @@ const (
 	ApprovalNotApproved     = "not_approved"     // doesn't pass; no approval to remove (or Withdraw is off)
 	ApprovalUnchanged       = "unchanged"        // not enough to decide (partial, too large, nothing reviewed)
 	ApprovalFailed          = "failed"           // the code host refused (see the logs)
+	ApprovalStale           = "stale"            // the head moved during the review: left for the new head's review
 )
 
 // Verdicts of Decide.

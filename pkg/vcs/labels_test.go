@@ -142,6 +142,14 @@ func TestCommitStatus(t *testing.T) {
 	if paths[1] != "/repos/o/r/statuses/abc" || got[1]["state"] != "failure" || got[1]["context"] != "codereview" {
 		t.Errorf("github status = %s %v", paths[1], got[1])
 	}
+	// Canceled (a newer commit was pushed) per host.
+	bb := NewBitbucket(srv.URL, BitbucketAuth{Token: "t"})
+	_ = gl.SetCommitStatus(context.Background(), &PR{Ref: Ref{Repo: "g/p", Number: 1}}, "abc", CommitStatus{State: StatusCanceled})
+	_ = gh.SetCommitStatus(context.Background(), &PR{Ref: Ref{Repo: "o/r", Number: 1}}, "abc", CommitStatus{State: StatusCanceled})
+	_ = bb.SetCommitStatus(context.Background(), &PR{Ref: Ref{Repo: "w/r", Number: 1}}, "abc", CommitStatus{State: StatusCanceled})
+	if len(got) != 5 || got[2]["state"] != "canceled" || got[3]["state"] != "error" || got[4]["state"] != "STOPPED" {
+		t.Errorf("canceled states = %v", got[2:])
+	}
 	if err := gh.SetCommitStatus(context.Background(), &PR{}, "abc", CommitStatus{State: "bogus"}); err == nil {
 		t.Error("unknown state should fail")
 	}

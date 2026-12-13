@@ -371,7 +371,7 @@ func (b *BitbucketClient) UpdatePR(ctx context.Context, pr *PR, title, descripti
 }
 
 func (b *BitbucketClient) SetCommitStatus(ctx context.Context, pr *PR, sha string, st CommitStatus) error {
-	state := map[string]string{StatusRunning: "INPROGRESS", StatusSuccess: "SUCCESSFUL", StatusFailed: "FAILED"}[st.State]
+	state := map[string]string{StatusRunning: "INPROGRESS", StatusSuccess: "SUCCESSFUL", StatusFailed: "FAILED", StatusCanceled: "STOPPED"}[st.State]
 	if state == "" {
 		return fmt.Errorf("unknown status %q", st.State)
 	}
