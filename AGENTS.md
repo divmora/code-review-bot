@@ -44,7 +44,8 @@ databases belong in the console. Don't add a long-running server here.
    `git grep` in a checkout with the head commit; `crossfile.go`) → parallel LLM calls with `reviewSchema` → **validate every
    comment against the diff** → thresholds by profile → dedupe by fingerprint → rank → cap.
 6. Walkthrough call (`summarySchema`); on failure a basic summary is generated.
-7. With `Post`: inline comments (GitHub: one review; on 422, one by one and rejected comments go in
+7. With `Post`: re-read the head first; if it moved, post nothing (no comments, summary, labels or
+   approval; commit status `canceled`) and report `Outcome.Stale`. Then inline comments (GitHub: one review; on 422, one by one and rejected comments go in
    the summary), then the summary comment is upserted.
 
 ## Invariants (keep them)

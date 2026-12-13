@@ -318,6 +318,11 @@ func cmdReview(ctx context.Context, args []string) error {
 			if out.Approval != "" {
 				m["approval"], m["approval_reason"] = out.Approval, out.ApprovalReason
 			}
+			if out.Stale {
+				// The PR moved on while this ran: the review is of head_sha,
+				// and was not posted (or, after posting, not approved).
+				m["stale"], m["current_head_sha"] = true, out.CurrentHead
+			}
 			b, _ := json.MarshalIndent(m, "", "  ")
 			text = string(b) + "\n"
 		}
@@ -325,7 +330,9 @@ func cmdReview(ctx context.Context, args []string) error {
 	if err := writeReport(*output, text); err != nil {
 		return err
 	}
-	if *post {
+	if out.Stale {
+		logger.Warn("a newer commit was pushed during the review", "reviewed", res.HeadSHA, "head", out.CurrentHead, "posted", out.Posted)
+	} else if *post {
 		logger.Info("published review", "pr", ref.String(), "inline_comments", out.Posted, "not_inline", len(out.Rejected)+len(res.Overflow))
 	}
 	if out.FailOn != "" && out.FailOn != "none" {

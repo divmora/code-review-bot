@@ -164,6 +164,10 @@ const (
 	StatusRunning = "running"
 	StatusSuccess = "success"
 	StatusFailed  = "failed"
+	// StatusCanceled: the review of this commit was not posted because a
+	// newer commit was pushed meanwhile (GitHub has no such state and
+	// shows "error").
+	StatusCanceled = "canceled"
 )
 
 // CommitStatusName is the status context/name shown on commits.
@@ -171,7 +175,7 @@ const CommitStatusName = "codereview"
 
 // CommitStatus is the bot's status on one commit.
 type CommitStatus struct {
-	State       string // StatusRunning, StatusSuccess, StatusFailed
+	State       string // StatusRunning, StatusSuccess, StatusFailed, StatusCanceled
 	Description string // short, shown next to the commit (trimmed to 140 chars)
 	TargetURL   string
 }

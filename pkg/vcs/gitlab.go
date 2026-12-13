@@ -399,7 +399,7 @@ func (g *GitLabClient) UpdatePR(ctx context.Context, pr *PR, title, description 
 }
 
 func (g *GitLabClient) SetCommitStatus(ctx context.Context, pr *PR, sha string, st CommitStatus) error {
-	state := map[string]string{StatusRunning: "running", StatusSuccess: "success", StatusFailed: "failed"}[st.State]
+	state := map[string]string{StatusRunning: "running", StatusSuccess: "success", StatusFailed: "failed", StatusCanceled: "canceled"}[st.State]
 	if state == "" {
 		return fmt.Errorf("unknown status %q", st.State)
 	}

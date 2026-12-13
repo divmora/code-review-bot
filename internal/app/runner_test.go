@@ -67,6 +67,11 @@ type fakeGitHub struct {
 	statuses    []map[string]any
 	state       string // "" = open
 	merged      bool
+	// From the pushAt-th read of the PR on, its head is pushedHead (a push
+	// during the review).
+	prReads    int
+	pushAt     int
+	pushedHead string
 }
 
 func (g *fakeGitHub) handler(t *testing.T) http.Handler {
@@ -84,7 +89,12 @@ func (g *fakeGitHub) handler(t *testing.T) http.Handler {
 			if state == "" {
 				state = "open"
 			}
-			_, _ = fmt.Fprintf(w, `{"title":"feat: handler","body":"adds A","draft":false,"state":%q,"merged":%v,"html_url":"https://github.com/o/r/pull/7","user":{"login":"dev"},"head":{"ref":"feat","sha":%q},"base":{"ref":"main","sha":"base1"}}`, state, g.merged, g.head)
+			g.prReads++
+			head := g.head
+			if g.pushAt > 0 && g.prReads >= g.pushAt {
+				head = g.pushedHead
+			}
+			_, _ = fmt.Fprintf(w, `{"title":"feat: handler","body":"adds A","draft":false,"state":%q,"merged":%v,"html_url":"https://github.com/o/r/pull/7","user":{"login":"dev"},"head":{"ref":"feat","sha":%q},"base":{"ref":"main","sha":"base1"}}`, state, g.merged, head)
 		case r.Method == "GET" && p == "/user":
 			_, _ = io.WriteString(w, `{"login":"review-bot"}`)
 		case r.Method == "GET" && p == "/repos/o/r/pulls/7/files":
@@ -539,5 +549,88 @@ func TestCommandsFooterOffByDefault(t *testing.T) {
 	}
 	if strings.Contains(gh.summary, "Commands:") || !strings.Contains(gh.summary, "Reviewed by code-review-bot") {
 		t.Errorf("footer without review.commands: %s", gh.summary)
+	}
+}
+
+const staleReviewJSON = `{"files":[{"path":"app.go","summary":"A now panics."}],"comments":[
+	{"path":"app.go","start_line":4,"end_line":4,"severity":"major","category":"bug","title":"panic in library code","body":"Return an error instead.","confidence":0.9}
+]}`
+
+// A push lands while the model runs: nothing is written to the PR, the
+// running status of the reviewed commit becomes canceled, and the outcome
+// says the review is stale.
+func TestReviewNotPostedWhenHeadMoved(t *testing.T) {
+	llmSrv, _ := fakeLLM(t, staleReviewJSON)
+	gh := &fakeGitHub{head: "head1", pushAt: 2, pushedHead: "head2"}
+	ghSrv := httptest.NewServer(gh.handler(t))
+	defer ghSrv.Close()
+	r := newRunner(t, llmSrv.URL)
+	client := vcs.NewGitHub(ghSrv.URL, vcs.StaticToken("t"))
+	on := true
+	out, err := r.Review(context.Background(), client, vcs.Ref{Platform: vcs.GitHub, Host: "github.com", Repo: "o/r", Number: 7},
+		Options{Post: true, CommitStatus: &on, Approval: &Approval{Block: review.Major, Withdraw: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !out.Stale || out.CurrentHead != "head2" || out.Posted != 0 {
+		t.Fatalf("stale=%v head=%q posted=%d", out.Stale, out.CurrentHead, out.Posted)
+	}
+	if len(out.Result.Findings) != 1 || out.Result.HeadSHA != "head1" {
+		t.Errorf("the result should still report the review of head1: %+v", out.Result)
+	}
+	if out.Approval != ApprovalStale || !strings.Contains(out.ApprovalReason, "head2") {
+		t.Errorf("approval = %q %q", out.Approval, out.ApprovalReason)
+	}
+	if len(gh.reviews)+len(gh.singles)+len(gh.issueNotes)+len(gh.patched)+len(gh.prPatches) != 0 {
+		t.Errorf("wrote to a PR whose head moved: reviews=%d singles=%d notes=%d patched=%d pr=%d",
+			len(gh.reviews), len(gh.singles), len(gh.issueNotes), len(gh.patched), len(gh.prPatches))
+	}
+	if len(gh.statuses) != 2 || gh.statuses[0]["state"] != "pending" || gh.statuses[1]["state"] != "error" ||
+		gh.statuses[1]["sha"] != "head1" || !strings.Contains(gh.statuses[1]["description"].(string), "newer commit") {
+		t.Errorf("statuses = %v", gh.statuses)
+	}
+}
+
+// The head is unchanged before posting but moves before the approval: the
+// review stays posted and the approval is left for the new head's review.
+func TestApprovalSkippedWhenHeadMovedAfterPosting(t *testing.T) {
+	llmSrv, _ := fakeLLM(t, `{"files":[{"path":"app.go","summary":"A now panics."}],"comments":[]}`)
+	// Reads: the review, the check before posting, the description
+	// update, then the check before approving.
+	gh := &fakeGitHub{head: "head1", pushAt: 4, pushedHead: "head2"}
+	ghSrv := httptest.NewServer(gh.handler(t))
+	defer ghSrv.Close()
+	r := newRunner(t, llmSrv.URL)
+	client := vcs.NewGitHub(ghSrv.URL, vcs.StaticToken("t"))
+	out, err := r.Review(context.Background(), client, vcs.Ref{Platform: vcs.GitHub, Host: "github.com", Repo: "o/r", Number: 7},
+		Options{Post: true, Approval: &Approval{Block: review.Major, Withdraw: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(gh.issueNotes) != 1 {
+		t.Fatalf("summary should be posted: %v", gh.issueNotes)
+	}
+	if !out.Stale || out.CurrentHead != "head2" || out.Approval != ApprovalStale {
+		t.Errorf("stale=%v head=%q approval=%q", out.Stale, out.CurrentHead, out.Approval)
+	}
+	if len(gh.reviews) != 0 {
+		t.Errorf("approved an outdated head: %v", gh.reviews)
+	}
+}
+
+// Without a push the head check changes nothing.
+func TestReviewPostsWhenHeadUnchanged(t *testing.T) {
+	llmSrv, _ := fakeLLM(t, staleReviewJSON)
+	gh := &fakeGitHub{head: "head1"}
+	ghSrv := httptest.NewServer(gh.handler(t))
+	defer ghSrv.Close()
+	r := newRunner(t, llmSrv.URL)
+	client := vcs.NewGitHub(ghSrv.URL, vcs.StaticToken("t"))
+	out, err := r.Review(context.Background(), client, vcs.Ref{Platform: vcs.GitHub, Host: "github.com", Repo: "o/r", Number: 7}, Options{Post: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Stale || out.Posted != 1 || len(gh.issueNotes) != 1 {
+		t.Errorf("stale=%v posted=%d notes=%d", out.Stale, out.Posted, len(gh.issueNotes))
 	}
 }
