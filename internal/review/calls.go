@@ -123,7 +123,7 @@ func StepUsages(calls []LLMCall) []StepUsage {
 			out = append(out, StepUsage{Step: kind})
 		}
 		out[i].Calls++
-		out[i].Usage = out[i].Usage.Add(llm.Usage{
+		out[i].Usage = out[i].Add(llm.Usage{
 			InputTokens:           c.InputTokens,
 			OutputTokens:          c.OutputTokens,
 			CachedInputTokens:     c.CacheReadTokens,
