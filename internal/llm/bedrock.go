@@ -29,12 +29,21 @@ func init() {
 // Structured output uses a forced tool call. Models that reject forced tool
 // use or system prompts are detected on the first call, remembered, and
 // retried with the schema (and system prompt) in the messages instead.
+//
+// Prompt caching: with prompt_cache "system" or "auto", a cache point
+// follows the system prompt, so the tools and system prompt (the part that
+// repeats across calls) are the cached prefix and the rest of the request
+// is plain input. Without any cache point, Bedrock caches some models
+// automatically and bills the whole prompt as a cache write on every call
+// (issue #86). A model that rejects cache points is detected the same way
+// as forced tool use and called without them from then on.
 type bedrockClient struct {
 	cfg ModelConfig
 	rt  *bedrockruntime.Client
 
 	noForcedTool atomic.Bool
 	noSystem     atomic.Bool
+	noCachePoint atomic.Bool
 }
 
 func newBedrock(cfg ModelConfig) (*bedrockClient, error) {
@@ -76,7 +85,8 @@ func (c *bedrockClient) StructuredMode() string {
 func (c *bedrockClient) Complete(ctx context.Context, req Request) (*Response, error) {
 	for attempt := 0; attempt < 3; attempt++ {
 		forced := req.Schema != nil && !c.noForcedTool.Load()
-		resp, err := c.converse(ctx, req, forced, c.noSystem.Load())
+		cache := c.cachePoints()
+		resp, err := c.converse(ctx, req, forced, c.noSystem.Load(), cache)
 		if err == nil {
 			return resp, nil
 		}
@@ -84,6 +94,8 @@ func (c *bedrockClient) Complete(ctx context.Context, req Request) (*Response, e
 		switch {
 		case msg == "":
 			return nil, err
+		case cache && strings.Contains(msg, "cach"):
+			c.noCachePoint.Store(true)
 		case forced && (strings.Contains(msg, "tool") || strings.Contains(msg, "toolchoice")):
 			c.noForcedTool.Store(true)
 		case !c.noSystem.Load() && req.System != "" && strings.Contains(msg, "system"):
@@ -95,7 +107,17 @@ func (c *bedrockClient) Complete(ctx context.Context, req Request) (*Response, e
 	return nil, fmt.Errorf("%s: model rejected every request shape", c.Name())
 }
 
-func (c *bedrockClient) converse(ctx context.Context, req Request, forced, systemInUser bool) (*Response, error) {
+// cachePoints reports whether requests carry a cache point after the
+// system prompt.
+func (c *bedrockClient) cachePoints() bool {
+	return c.cfg.PromptCache != PromptCacheOff && !c.noCachePoint.Load()
+}
+
+func cachePointBlock() types.CachePointBlock {
+	return types.CachePointBlock{Type: types.CachePointTypeDefault}
+}
+
+func (c *bedrockClient) converse(ctx context.Context, req Request, forced, systemInUser, cache bool) (*Response, error) {
 	system := req.System
 	if req.Schema != nil && !forced {
 		system += schemaInstruction(req.Schema)
@@ -103,20 +125,26 @@ func (c *bedrockClient) converse(ctx context.Context, req Request, forced, syste
 	in := &bedrockruntime.ConverseInput{ModelId: aws.String(c.cfg.Model)}
 	if system != "" && !systemInUser {
 		in.System = []types.SystemContentBlock{&types.SystemContentBlockMemberText{Value: system}}
+		if cache {
+			in.System = append(in.System, &types.SystemContentBlockMemberCachePoint{Value: cachePointBlock()})
+		}
 	}
 	for i, m := range req.Messages {
 		role := types.ConversationRoleUser
 		if m.Role == Assistant {
 			role = types.ConversationRoleAssistant
 		}
-		text := m.Content
+		var content []types.ContentBlock
 		if i == 0 && systemInUser && system != "" {
-			text = "<instructions>\n" + system + "\n</instructions>\n\n" + text
+			// The system prompt leads the first message: keep it a block
+			// of its own so the cache point can follow it.
+			content = append(content, &types.ContentBlockMemberText{Value: "<instructions>\n" + system + "\n</instructions>\n\n"})
+			if cache {
+				content = append(content, &types.ContentBlockMemberCachePoint{Value: cachePointBlock()})
+			}
 		}
-		in.Messages = append(in.Messages, types.Message{
-			Role:    role,
-			Content: []types.ContentBlock{&types.ContentBlockMemberText{Value: text}},
-		})
+		content = append(content, &types.ContentBlockMemberText{Value: m.Content})
+		in.Messages = append(in.Messages, types.Message{Role: role, Content: content})
 	}
 	maxTok := req.MaxTokens
 	if maxTok == 0 {
@@ -147,9 +175,16 @@ func (c *bedrockClient) converse(ctx context.Context, req Request, forced, syste
 	}
 	resp := &Response{Model: c.cfg.Model, StopReason: string(out.StopReason)}
 	if out.Usage != nil {
-		// Some models report prompt-cache hits separately; count all input.
-		in := aws.ToInt32(out.Usage.InputTokens) + aws.ToInt32(out.Usage.CacheReadInputTokens) + aws.ToInt32(out.Usage.CacheWriteInputTokens)
-		resp.Usage = Usage{InputTokens: int(in), OutputTokens: int(aws.ToInt32(out.Usage.OutputTokens)), CachedInputTokens: int(aws.ToInt32(out.Usage.CacheReadInputTokens))}
+		// Bedrock reports cache reads and writes apart from inputTokens;
+		// InputTokens counts all three.
+		u := out.Usage
+		read, write := int(aws.ToInt32(u.CacheReadInputTokens)), int(aws.ToInt32(u.CacheWriteInputTokens))
+		resp.Usage = Usage{
+			InputTokens:           int(aws.ToInt32(u.InputTokens)) + read + write,
+			OutputTokens:          int(aws.ToInt32(u.OutputTokens)),
+			CachedInputTokens:     read,
+			CacheWriteInputTokens: write,
+		}
 	}
 	if err := truncated(c.Name(), req, c.cfg.MaxTokens, resp.StopReason, resp.Usage.OutputTokens); err != nil {
 		return nil, err

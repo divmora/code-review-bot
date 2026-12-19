@@ -47,6 +47,9 @@ func (c *Config) Check() error {
 		if !llm.Known(m.Provider) {
 			errs = append(errs, fmt.Errorf("model profile %q: unknown provider %q (available: %v)", n, m.Provider, llm.Providers()))
 		}
+		if err := llm.CheckPromptCache(m.PromptCache); err != nil {
+			errs = append(errs, fmt.Errorf("model profile %q: %w", n, err))
+		}
 	}
 	checkRef := func(what, ref string) {
 		m, err := c.ResolveModel(ref)

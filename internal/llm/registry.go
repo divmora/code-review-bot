@@ -50,6 +50,40 @@ type ModelConfig struct {
 	// OpenAI-compatible servers: "json_schema", "json_object" or "prompt".
 	// Empty picks a default per provider. Other providers ignore it.
 	StructuredOutput string `yaml:"structured_output,omitempty" json:"structured_output,omitempty"`
+
+	// PromptCache controls the prompt-cache markers sent with each request:
+	// "off" sends none, "system" marks the end of the system prompt (and
+	// the tool schema before it) as cacheable, and "auto" (the default)
+	// picks what the provider supports, today the same as "system" on
+	// Bedrock. Only the marked prefix is meant to be written to the cache;
+	// the per-call diff after it should be billed as plain input. Providers
+	// without markers ignore it. See issue #86.
+	PromptCache string `yaml:"prompt_cache,omitempty" json:"prompt_cache,omitempty"`
+}
+
+// Prompt cache modes (ModelConfig.PromptCache).
+const (
+	PromptCacheAuto   = "auto"
+	PromptCacheOff    = "off"
+	PromptCacheSystem = "system"
+)
+
+// CheckPromptCache reports an unknown prompt_cache value.
+func CheckPromptCache(s string) error {
+	_, err := promptCacheMode(s)
+	return err
+}
+
+// promptCacheMode returns the normalized mode, or an error for an unknown one.
+func promptCacheMode(s string) (string, error) {
+	switch m := strings.ToLower(strings.TrimSpace(s)); m {
+	case "":
+		return PromptCacheAuto, nil
+	case PromptCacheAuto, PromptCacheOff, PromptCacheSystem:
+		return m, nil
+	default:
+		return "", fmt.Errorf("prompt_cache %q: want off, system or auto", s)
+	}
 }
 
 // ParseSpec parses "provider:model". Only the first colon separates, so
@@ -115,6 +149,11 @@ func New(cfg ModelConfig, logger *slog.Logger) (Client, error) {
 	if cfg.MaxTokens == 0 {
 		cfg.MaxTokens = 8192
 	}
+	pc, err := promptCacheMode(cfg.PromptCache)
+	if err != nil {
+		return nil, fmt.Errorf("provider %s: %w", cfg.Provider, err)
+	}
+	cfg.PromptCache = pc
 	c, err := f(cfg, logger)
 	if err != nil {
 		return nil, fmt.Errorf("provider %s: %w", cfg.Provider, err)

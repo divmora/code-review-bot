@@ -50,6 +50,7 @@ models:
   # Common settings, all optional:
   #   max_tokens: 8192   temperature: 0.2   timeout: 5m   max_retries: 3
   #   max_tokens_cap: 16384   # a call cut off at max_tokens is retried with twice the limit, up to this
+  #   prompt_cache: auto      # off | system | auto: cache only the system prompt and tool schema (Bedrock)
   #   headers: {X-Team: platform}
 
 # Let repos pick one of the profiles above with `model:` in .codereview.yaml.

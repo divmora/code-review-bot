@@ -7,7 +7,7 @@ import (
 
 func TestStrict(t *testing.T) {
 	t.Setenv("CODEREVIEW_MODEL", "")
-	ok := "model: fast\nfallback: [openai:gpt-x]\nmodels:\n  fast: {provider: bedrock, model: m, region: us-east-1}\nreview: {verify_model: fast, verify_can_drop: all}\n"
+	ok := "model: fast\nfallback: [openai:gpt-x]\nmodels:\n  fast: {provider: bedrock, model: m, region: us-east-1, prompt_cache: system}\nreview: {verify_model: fast, verify_can_drop: all}\n"
 	cfg, err := Strict("inline", []byte(ok))
 	if err != nil {
 		t.Fatalf("valid config: %v", err)
@@ -20,6 +20,7 @@ func TestStrict(t *testing.T) {
 		"unknown key":       {"model: openai:x\nreview: {verify_modle: y}\n", "verify_modle"},
 		"unknown model key": {"model: a\nmodels:\n  a: {provider: openai, model: x, regoin: y}\n", "regoin"},
 		"unknown provider":  {"model: a\nmodels:\n  a: {provider: bedrok, model: x}\n", `unknown provider "bedrok"`},
+		"bad prompt cache":  {"model: a\nmodels:\n  a: {provider: bedrock, model: x, prompt_cache: always}\n", "prompt_cache"},
 		"incomplete":        {"model: a\nmodels:\n  a: {provider: openai}\n", "needs provider and model"},
 		"bad fallback":      {"model: openai:x\nfallback: [nope:y]\n", `unknown provider "nope"`},
 		"bad verify model":  {"model: openai:x\nreview: {verify_model: ghost}\n", "review.verify_model"},

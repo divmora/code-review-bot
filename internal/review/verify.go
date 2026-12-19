@@ -256,9 +256,7 @@ func (e *Engine) verify(ctx context.Context, res *Result, in Input, byPath map[s
 		res.Errors = append(res.Errors, "verification: "+err.Error())
 		return findings
 	}
-	res.Usage.InputTokens += resp.Usage.InputTokens
-	res.Usage.OutputTokens += resp.Usage.OutputTokens
-	res.Usage.CachedInputTokens += resp.Usage.CachedInputTokens
+	res.Usage = res.Usage.Add(resp.Usage)
 	v := &Verification{Ran: true, Model: verifier.Name()}
 
 	drop := map[int]bool{}
