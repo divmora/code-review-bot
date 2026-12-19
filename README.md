@@ -190,6 +190,8 @@ The walkthrough step gives the scores. A field the model gets wrong there (a str
 
 A model answer cut off at its output limit (`max_tokens`; reasoning models and large batches hit it most) is not taken as a complete review. The call is sent again with twice the limit, up to the model's `max_tokens_cap` (default twice `max_tokens`); a review batch still cut off is split in two and each half reviewed again. The walkthrough uses the model's `max_tokens` instead of a fixed 4,096. The JSON result lists every model call with its `stop_reason` in `llm_calls`, and each cut-off answer, with what was done about it, in `truncated` (also shown in the summary's details), so you can tune `max_tokens` and `review.batch_tokens`.
 
+Each entry in `llm_calls` also has `cache_read_tokens` and `cache_write_tokens` when the provider reports prompt-cache use, and the terminal report shows the tokens per step (review, verification, walkthrough, diagram, labels). On Bedrock, a model's `prompt_cache` (`auto` by default, `system` or `off`) puts a cache point after the system prompt and tool schema, so only that repeated prefix is written to the cache and the per-call diff is billed as plain input; without a cache point Bedrock may cache, and bill as cache writes, the whole prompt.
+
 With `--post --score-labels` the scores are also set as labels on the PR/MR, replacing earlier scores:
 - GitLab: scoped labels, `Quality Score::85`;
 - GitHub: `Quality Score: 85`.

@@ -409,9 +409,7 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 				log.Error("review batch failed", "batch", firstNonEmpty(fe.label, label), "error", fe.err)
 			}
 		}
-		res.Usage.InputTokens += r.usage.InputTokens
-		res.Usage.OutputTokens += r.usage.OutputTokens
-		res.Usage.CachedInputTokens += r.usage.CachedInputTokens
+		res.Usage = res.Usage.Add(r.usage)
 		for _, out := range r.outs {
 			for _, fs := range out.Files {
 				p := normPath(fs.Path)
@@ -481,9 +479,7 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 		e.labels(ctx, res, in)
 	}
 	for _, u := range []llm.Usage{res.DiagramUsage, res.LabelsUsage} {
-		res.Usage.InputTokens += u.InputTokens
-		res.Usage.OutputTokens += u.OutputTokens
-		res.Usage.CachedInputTokens += u.CachedInputTokens
+		res.Usage = res.Usage.Add(u)
 	}
 	res.open = res.openState(in.Files)
 	res.Duration = time.Since(start)
@@ -1192,9 +1188,7 @@ func (e *Engine) walkthrough(ctx context.Context, res *Result, in Input, files [
 		}
 		log.Warn("walkthrough: ignored fields the model got wrong", "fields", dropped)
 	}
-	res.Usage.InputTokens += resp.Usage.InputTokens
-	res.Usage.OutputTokens += resp.Usage.OutputTokens
-	res.Usage.CachedInputTokens += resp.Usage.CachedInputTokens
+	res.Usage = res.Usage.Add(resp.Usage)
 	res.Summary = strings.TrimSpace(out.Summary)
 	res.Cohorts = fixCohorts(out.Cohorts, paths, res.FileSummaries)
 	res.Effort = max(1, min(5, int(out.Effort)))
@@ -1380,12 +1374,8 @@ func (e *Engine) reviewUnits(ctx context.Context, system, prHeader string, xf *c
 		r1 := e.reviewUnits(ctx, system, prHeader, xf, b[:mid], pass, label+".1")
 		r2 := e.reviewUnits(ctx, system, prHeader, xf, b[mid:], pass, label+".2")
 		return batchResult{
-			outs: append(r1.outs, r2.outs...),
-			usage: llm.Usage{
-				InputTokens:       r1.usage.InputTokens + r2.usage.InputTokens,
-				OutputTokens:      r1.usage.OutputTokens + r2.usage.OutputTokens,
-				CachedInputTokens: r1.usage.CachedInputTokens + r2.usage.CachedInputTokens,
-			},
+			outs:  append(r1.outs, r2.outs...),
+			usage: r1.usage.Add(r2.usage),
 			fails: append(r1.fails, r2.fails...),
 		}
 	}

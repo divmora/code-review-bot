@@ -117,8 +117,13 @@ type oaResponse struct {
 		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`
 	Usage struct {
-		PromptTokens     int `json:"prompt_tokens"`
-		CompletionTokens int `json:"completion_tokens"`
+		PromptTokens        int `json:"prompt_tokens"`
+		CompletionTokens    int `json:"completion_tokens"`
+		PromptTokensDetails struct {
+			CachedTokens int `json:"cached_tokens"`
+		} `json:"prompt_tokens_details"`
+		// DeepSeek's API reports cache hits here instead.
+		PromptCacheHitTokens int `json:"prompt_cache_hit_tokens"`
 	} `json:"usage"`
 }
 
@@ -178,7 +183,11 @@ func (c *openAIClient) Complete(ctx context.Context, req Request) (*Response, er
 		Text:       ch.Message.Content,
 		Model:      firstNonEmpty(out.Model, c.cfg.Model),
 		StopReason: ch.FinishReason,
-		Usage:      Usage{InputTokens: out.Usage.PromptTokens, OutputTokens: out.Usage.CompletionTokens},
+		Usage: Usage{
+			InputTokens:       out.Usage.PromptTokens,
+			OutputTokens:      out.Usage.CompletionTokens,
+			CachedInputTokens: max(out.Usage.PromptTokensDetails.CachedTokens, out.Usage.PromptCacheHitTokens),
+		},
 	}
 	// Truncated JSON can still hold a complete inner object, which
 	// ExtractJSON would return as if it were the answer.

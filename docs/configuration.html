@@ -125,6 +125,7 @@
         <tr><td><code>temperature</code></td><td>the provider's</td><td>Sampling temperature.</td></tr>
         <tr><td><code>timeout</code></td><td><code>5m</code></td><td>Per call.</td></tr>
         <tr><td><code>max_retries</code></td><td><code>3</code></td><td>Retries with backoff; <code>-1</code> for none.</td></tr>
+        <tr><td><code>prompt_cache</code></td><td><code>auto</code></td><td><code>off</code>, <code>system</code> or <code>auto</code>. On Bedrock, <code>system</code> and <code>auto</code> put a cache point after the system prompt and tool schema, so only that repeated prefix is written to the prompt cache and the diff is billed as plain input; <code>off</code> sends no cache point (Bedrock may then cache, and bill as cache writes, the whole prompt). A model that rejects cache points is called without them. Cache reads and writes are reported per call in <code>llm_calls</code>.</td></tr>
         <tr><td><code>structured_output</code></td><td>by provider</td><td><code>json_schema</code>, <code>json_object</code> or <code>prompt</code>.</td></tr>
       </tbody>
     </table></div>
