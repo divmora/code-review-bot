@@ -136,8 +136,12 @@ type Result struct {
 	// a split batch), so operators can tune max_tokens and batch_tokens.
 	Truncated []string `json:"truncated,omitempty"`
 	// LLMCalls are the review's model calls with their stop reasons.
-	LLMCalls   []LLMCall `json:"llm_calls,omitempty"`
-	Guidelines []string  `json:"guidelines,omitempty"` // guideline files used
+	LLMCalls []LLMCall `json:"llm_calls,omitempty"`
+	// PromptLayout is how the prompts were laid out: "shared" (one system
+	// prompt, the PR and diff first in every step, read from the prompt
+	// cache after the first call) or "per_step" (review.prompt_layout).
+	PromptLayout string   `json:"prompt_layout,omitempty"`
+	Guidelines   []string `json:"guidelines,omitempty"` // guideline files used
 	// ConfigChanges lists review config / guideline files this PR edits.
 	// Their new versions apply only after merge (rules come from the target).
 	ConfigChanges []string `json:"config_changes,omitempty"`
@@ -277,6 +281,7 @@ type unit struct {
 	file   *diff.File
 	text   string
 	tokens int
+	hunks  []diff.Hunk // the file's hunks in this unit
 }
 
 func estimateTokens(s string) int { return len(s)/4 + 1 }
@@ -361,14 +366,43 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 		// list is the same in every batch, which keeps prompt caching.
 		prHeader += manifestBlock(files, nil, batchManifestNote, max(4000, e.Limits.BatchTokens*4/10))
 	}
+	// With the shared layout every step starts with the same system prompt
+	// and its batch's PR and diff text (the prefix), so a model that caches
+	// prompts reads them back instead of writing them again (issue #86).
+	var sh *sharedLayout
+	layout := e.Limits.PromptLayout
+	if layout == "shared" || ((layout == "" || layout == "auto") && llm.CachesPrompts(e.LLM)) {
+		system = buildSharedSystem(in.Repo, in.Guidelines)
+		sh = &sharedLayout{system: system, batches: batches}
+		for _, b := range batches {
+			sh.prefixes = append(sh.prefixes, batchPrefix(prHeader, xf, b, e.Limits.BatchTokens))
+		}
+		res.PromptLayout = "shared"
+	} else {
+		res.PromptLayout = "per_step"
+	}
 
 	// With review.passes > 1 each batch is reviewed several times
 	// independently; the findings are merged (and deduplicated) below.
 	passes := min(max(e.Limits.Passes, 1), 3)
 	results := make([]batchResult, len(batches)*passes)
+	label := func(i, pass int) string {
+		l := fmt.Sprintf("batch %d", i+1)
+		if passes > 1 {
+			l += fmt.Sprintf(" pass %d", pass+1)
+		}
+		return l
+	}
+	first := 0
+	if sh != nil && len(results) > 1 {
+		// The first call writes the prefix to the cache; started together,
+		// the others would each write it too.
+		results[0] = e.reviewUnits(ctx, system, prHeader, xf, sh, batches[0], 0, label(0, 0))
+		first = 1
+	}
 	sem := make(chan struct{}, max(e.Limits.Concurrency, 1))
 	var wg sync.WaitGroup
-	for j := range results {
+	for j := first; j < len(results); j++ {
 		i, pass, b := j/passes, j%passes, batches[j/passes]
 		wg.Add(1)
 		go func(i, pass int, b []unit) {
@@ -380,14 +414,18 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 				return
 			}
 			defer func() { <-sem }()
-			label := fmt.Sprintf("batch %d", i+1)
-			if passes > 1 {
-				label += fmt.Sprintf(" pass %d", pass+1)
-			}
-			results[i*passes+pass] = e.reviewUnits(ctx, system, prHeader, xf, b, pass, label)
+			results[i*passes+pass] = e.reviewUnits(ctx, system, prHeader, xf, sh, b, pass, label(i, pass))
 		}(i, pass, b)
 	}
 	wg.Wait()
+	if sh != nil && (layout == "" || layout == "auto") && e.LLM != nil {
+		// The model said it caches, but the first call shows no cache use:
+		// later steps would repeat the diff at the full price.
+		if u := results[0].usage; len(results[0].outs) > 0 && u.CachedInputTokens == 0 && u.CacheWriteInputTokens == 0 {
+			sh.noReuse = true
+			log.Info("prompt cache unused by the first batch: verification uses the per-step layout")
+		}
+	}
 
 	failed := 0 // batches where every pass failed
 	for j, r := range results {
@@ -457,7 +495,7 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 		for i := range repeats {
 			repeats[i].repeat = true
 		}
-		verified := e.verify(ctx, res, in, byPath, contents, xf, append(kept, repeats...))
+		verified := e.verify(ctx, res, in, byPath, contents, xf, sh.reuse(e.VerifyLLM), append(kept, repeats...))
 		kept = kept[:0:0]
 		for _, f := range verified {
 			if f.repeat {
@@ -523,7 +561,7 @@ func (e *Engine) buildUnits(in Input, files []*diff.File, contents map[string]st
 		instr := append(in.Repo.InstructionsFor(f.Path), nestedFor(in.Guidelines, f.Path)...)
 		full := fileBlock(f, f.Hunks, instr, e.contextBlock(contents[f.Path], f.Hunks), "")
 		if t := estimateTokens(full); t <= budget {
-			units = append(units, unit{f, full, t})
+			units = append(units, unit{f, full, t, f.Hunks})
 			continue
 		}
 		// Too big: drop full content, then split by hunks.
@@ -538,7 +576,7 @@ func (e *Engine) buildUnits(in Input, files []*diff.File, contents map[string]st
 			if estimateTokens(txt) > budget {
 				txt = fileBlock(f, hs, instr, "", label)
 			}
-			units = append(units, unit{f, txt, estimateTokens(txt)})
+			units = append(units, unit{f, txt, estimateTokens(txt), hs})
 		}
 	}
 	return units
@@ -1162,6 +1200,9 @@ func (e *Engine) walkthrough(ctx context.Context, res *Result, in Input, files [
 	// The model's max_tokens (not a fixed 4096): on large changes the
 	// summary, cohorts and highlights are long, and reasoning models spend
 	// output tokens before they answer.
+	// Always the per-step layout: the walkthrough's own prompt (summaries
+	// and findings, no diff) is smaller than what reading a batch's prefix
+	// back from the cache would cost (issue #86).
 	resp, err := complete(ctx, e.LLM, "walkthrough", llm.Request{
 		System:   system,
 		Messages: []llm.Message{{Role: llm.User, Content: b.String()}},
@@ -1350,29 +1391,27 @@ type batchFail struct {
 // max_tokens (after the client's own retries with a higher limit), the
 // batch is split in two and each half is reviewed on its own, down to
 // single units: fewer files per call means fewer findings to write.
-func (e *Engine) reviewUnits(ctx context.Context, system, prHeader string, xf *crossFile, b []unit, pass int, label string) batchResult {
-	var user strings.Builder
-	user.WriteString(prHeader)
-	for _, u := range b {
-		user.WriteString(u.text)
+func (e *Engine) reviewUnits(ctx context.Context, system, prHeader string, xf *crossFile, sh *sharedLayout, b []unit, pass int, label string) batchResult {
+	prefix := batchPrefix(prHeader, xf, b, e.Limits.BatchTokens)
+	instruction := "\nReview the files above and submit your findings."
+	if pass > 0 {
+		instruction = "\nReview the files above independently and submit your findings. Another reviewer looked at them too; " +
+			"assume they missed something: check every changed line for bugs, edge cases, error handling and security issues."
 	}
-	user.WriteString(xf.batchBlock(b, e.Limits.BatchTokens-estimateTokens(prHeader)))
-	if pass == 0 {
-		user.WriteString("\nReview the files above and submit your findings.")
-	} else {
-		user.WriteString("\nReview the files above independently and submit your findings. Another reviewer looked at them too; " +
-			"assume they missed something: check every changed line for bugs, edge cases, error handling and security issues.")
-	}
-	resp, err := complete(ctx, e.LLM, "review "+label, llm.Request{
+	req := llm.Request{
 		System:   system,
-		Messages: []llm.Message{{Role: llm.User, Content: user.String()}},
+		Messages: []llm.Message{{Role: llm.User, Content: prefix + instruction}},
 		Schema:   reviewSchema,
-	})
+	}
+	if sh != nil {
+		req = sh.request(prefix, reviewSystem+"\n"+instruction, reviewSchema)
+	}
+	resp, err := complete(ctx, e.LLM, "review "+label, req)
 	if errors.Is(err, llm.ErrTruncated) && len(b) > 1 && ctx.Err() == nil {
 		mid := len(b) / 2
 		callLogFrom(ctx).note(fmt.Sprintf("review %s: split into %s.1 (%d unit(s)) and %s.2 (%d unit(s)) and reviewed again", label, label, mid, label, len(b)-mid))
-		r1 := e.reviewUnits(ctx, system, prHeader, xf, b[:mid], pass, label+".1")
-		r2 := e.reviewUnits(ctx, system, prHeader, xf, b[mid:], pass, label+".2")
+		r1 := e.reviewUnits(ctx, system, prHeader, xf, sh, b[:mid], pass, label+".1")
+		r2 := e.reviewUnits(ctx, system, prHeader, xf, sh, b[mid:], pass, label+".2")
 		return batchResult{
 			outs:  append(r1.outs, r2.outs...),
 			usage: r1.usage.Add(r2.usage),

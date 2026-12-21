@@ -102,6 +102,17 @@ func (c *openAIClient) Name() string { return c.provider + ":" + c.cfg.Model }
 // StructuredMode implements StructuredReporter.
 func (c *openAIClient) StructuredMode() string { return c.spec.structured }
 
+// CachesPrompts implements PromptCacher: OpenAI (and Azure OpenAI) and
+// DeepSeek cache repeated prompt prefixes on their own. Other compatible
+// servers may too, but cannot be told apart here.
+func (c *openAIClient) CachesPrompts() bool {
+	switch c.provider {
+	case "openai", "azure", "deepseek":
+		return true
+	}
+	return false
+}
+
 type oaMessage struct {
 	Role    string `json:"role"`
 	Content string `json:"content"`
@@ -129,7 +140,7 @@ type oaResponse struct {
 
 func (c *openAIClient) Complete(ctx context.Context, req Request) (*Response, error) {
 	system := req.System
-	if req.Schema != nil && c.spec.structured != "json_schema" {
+	if req.nativeSchema() && c.spec.structured != "json_schema" {
 		// json_object mode needs the shape spelled out; prompt mode needs
 		// the instruction too.
 		system += schemaInstruction(req.Schema)
@@ -138,7 +149,7 @@ func (c *openAIClient) Complete(ctx context.Context, req Request) (*Response, er
 	if system != "" {
 		msgs = append(msgs, oaMessage{Role: "system", Content: system})
 	}
-	for _, m := range req.Messages {
+	for _, m := range req.promptMessages() {
 		msgs = append(msgs, oaMessage{Role: string(m.Role), Content: m.Content})
 	}
 	body := map[string]any{"model": c.cfg.Model, "messages": msgs}
@@ -154,7 +165,7 @@ func (c *openAIClient) Complete(ctx context.Context, req Request) (*Response, er
 	if t := firstTemp(req.Temperature, c.cfg.Temperature); t != nil {
 		body["temperature"] = *t
 	}
-	if req.Schema != nil {
+	if req.nativeSchema() {
 		switch c.spec.structured {
 		case "json_schema":
 			body["response_format"] = map[string]any{

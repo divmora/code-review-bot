@@ -57,6 +57,9 @@ func (r *retrying) Complete(ctx context.Context, req Request) (*Response, error)
 // StructuredMode forwards to the wrapped client.
 func (r *retrying) StructuredMode() string { return StructuredMode(r.Client) }
 
+// CachesPrompts forwards to the wrapped client.
+func (r *retrying) CachesPrompts() bool { return CachesPrompts(r.Client) }
+
 type fallback struct {
 	clients []Client
 	logger  *slog.Logger
@@ -64,6 +67,9 @@ type fallback struct {
 
 // StructuredMode reports the primary model's mode.
 func (f *fallback) StructuredMode() string { return StructuredMode(f.clients[0]) }
+
+// CachesPrompts reports the primary model's caching.
+func (f *fallback) CachesPrompts() bool { return CachesPrompts(f.clients[0]) }
 
 func (f *fallback) Name() string {
 	names := make([]string, len(f.clients))

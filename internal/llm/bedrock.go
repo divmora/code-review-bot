@@ -85,7 +85,7 @@ func (c *bedrockClient) StructuredMode() string {
 
 func (c *bedrockClient) Complete(ctx context.Context, req Request) (*Response, error) {
 	for attempt := 0; attempt < 4; attempt++ {
-		forced := req.Schema != nil && !c.noForcedTool.Load()
+		forced := req.nativeSchema() && !c.noForcedTool.Load()
 		cache := c.cachePoints()
 		resp, err := c.converse(ctx, req, forced, c.noSystem.Load(), cache)
 		if err == nil {
@@ -133,23 +133,45 @@ func bedrockCachesExplicitly(model string) bool {
 	return strings.Contains(m, "amazon.nova") || strings.Contains(m, "anthropic.claude")
 }
 
+// bedrockCachesAutomatically reports whether a Bedrock model caches the
+// prompt without cache points: Kimi K3 and K3.1 write the whole prompt to
+// the cache on every call and read back the longest matching prefix
+// (issue #86).
+func bedrockCachesAutomatically(model string) bool {
+	return strings.Contains(strings.ToLower(model), "moonshotai.kimi-k3")
+}
+
+// CachesPrompts implements PromptCacher.
+func (c *bedrockClient) CachesPrompts() bool {
+	return bedrockCachesAutomatically(c.cfg.Model) || c.cachePoints()
+}
+
 func cachePointBlock() types.CachePointBlock {
 	return types.CachePointBlock{Type: types.CachePointTypeDefault}
 }
 
 func (c *bedrockClient) converse(ctx context.Context, req Request, forced, systemInUser, cache bool) (*Response, error) {
 	system := req.System
-	if req.Schema != nil && !forced {
+	if req.nativeSchema() && !forced {
 		system += schemaInstruction(req.Schema)
 	}
+	// One cache point: after the shared prefix when there is one (it covers
+	// the system prompt too), else after the system prompt.
+	prefix := req.Prefix
 	in := &bedrockruntime.ConverseInput{ModelId: aws.String(c.cfg.Model)}
 	if system != "" && !systemInUser {
 		in.System = []types.SystemContentBlock{&types.SystemContentBlockMemberText{Value: system}}
-		if cache {
+		if cache && prefix == "" {
 			in.System = append(in.System, &types.SystemContentBlockMemberCachePoint{Value: cachePointBlock()})
 		}
 	}
-	for i, m := range req.Messages {
+	plain := req
+	plain.Prefix = ""
+	msgs := plain.promptMessages()
+	if prefix != "" && (len(msgs) == 0 || msgs[0].Role != User) {
+		msgs = append([]Message{{Role: User}}, msgs...)
+	}
+	for i, m := range msgs {
 		role := types.ConversationRoleUser
 		if m.Role == Assistant {
 			role = types.ConversationRoleAssistant
@@ -159,11 +181,19 @@ func (c *bedrockClient) converse(ctx context.Context, req Request, forced, syste
 			// The system prompt leads the first message: keep it a block
 			// of its own so the cache point can follow it.
 			content = append(content, &types.ContentBlockMemberText{Value: "<instructions>\n" + system + "\n</instructions>\n\n"})
+			if cache && prefix == "" {
+				content = append(content, &types.ContentBlockMemberCachePoint{Value: cachePointBlock()})
+			}
+		}
+		if i == 0 && prefix != "" {
+			content = append(content, &types.ContentBlockMemberText{Value: prefix})
 			if cache {
 				content = append(content, &types.ContentBlockMemberCachePoint{Value: cachePointBlock()})
 			}
 		}
-		content = append(content, &types.ContentBlockMemberText{Value: m.Content})
+		if m.Content != "" || len(content) == 0 {
+			content = append(content, &types.ContentBlockMemberText{Value: m.Content})
+		}
 		in.Messages = append(in.Messages, types.Message{Role: role, Content: content})
 	}
 	maxTok := req.MaxTokens

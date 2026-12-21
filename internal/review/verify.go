@@ -154,7 +154,7 @@ func keysOf[V any](m map[string]V) map[string]bool {
 
 // verify runs the verification pass over model findings. Deterministic
 // findings (secret scan) are never sent. On error the findings are kept.
-func (e *Engine) verify(ctx context.Context, res *Result, in Input, byPath map[string]*diff.File, contents map[string]string, xf *crossFile, findings []Finding) []Finding {
+func (e *Engine) verify(ctx context.Context, res *Result, in Input, byPath map[string]*diff.File, contents map[string]string, xf *crossFile, sh *sharedLayout, findings []Finding) []Finding {
 	var candidates []int
 	for i, f := range findings {
 		if f.Source == "llm" {
@@ -166,98 +166,26 @@ func (e *Engine) verify(ctx context.Context, res *Result, in Input, byPath map[s
 	if len(candidates) == 0 && !e.Limits.VerifyCanAdd {
 		return findings
 	}
-	files := map[string]bool{}
-	for _, i := range candidates {
-		files[findings[i].Path] = true
-	}
-	if len(files) == 0 {
-		for p := range byPath {
-			files[p] = true
-		}
-	}
-	var b strings.Builder
-	b.WriteString(prContext(in.PR))
-	budget := e.Limits.BatchTokens * 4
-	var sent []string
-	for _, p := range sortedKeys(files) {
-		f := byPath[p]
-		if f == nil {
-			continue
-		}
-		block := fileBlock(f, f.Hunks, append(in.Repo.InstructionsFor(f.Path), nestedFor(in.Guidelines, f.Path)...), e.contextBlock(contents[f.Path], f.Hunks), "")
-		if b.Len()+len(block) > budget {
-			block = fileBlock(f, f.Hunks, nil, "", "")
-			if b.Len()+len(block) > budget {
-				continue
-			}
-		}
-		b.WriteString(block)
-		sent = append(sent, p)
-	}
-	// Other changed files, and their added lines that name what a finding
-	// names: a finding about something "missing" may be wrong because
-	// another file of the PR adds it (issue #79).
-	var all []*diff.File
-	for _, p := range sortedKeys(keysOf(byPath)) {
-		all = append(all, byPath[p])
-	}
-	var cands []Finding
-	for _, i := range candidates {
-		cands = append(cands, findings[i])
-	}
-	// Both are small and decide "missing" findings: they get a floor even
-	// when the files above used up the budget.
-	extra := manifestBlock(all, res.FileSummaries, verifyManifestNote, max(4000, (budget-b.Len())/5))
-	extra += evidenceBlock(cands, all, max(4000, (budget-b.Len()-len(extra))/3))
-	// Related code from other files can confirm a finding (a caller left
-	// behind) or disprove it (the callee already handles the case).
-	skip := map[string]bool{}
-	for _, p := range sent {
-		skip[p] = true
-	}
-	b.WriteString(xf.block(sent, skip, (budget-b.Len()-len(extra))/4))
-	b.WriteString(extra)
-	b.WriteString("\n<candidate_findings>\n")
-	for n, i := range candidates {
-		f := findings[i]
-		fmt.Fprintf(&b, "%d. [%s/%s] %s:%s %s\n   %s\n", n+1, f.Severity, f.Category, f.Path, lineRange(f), f.Title, strings.ReplaceAll(f.Body, "\n", " "))
-	}
-	if len(candidates) == 0 {
-		b.WriteString("(none)\n")
-	}
-	if e.Limits.VerifyCanAdd {
-		b.WriteString("</candidate_findings>\n\nVerify each candidate finding by its number and report clearly missed major issues.")
-	} else {
-		b.WriteString("</candidate_findings>\n\nVerify each candidate finding by its number. Return an empty missed array.")
-	}
-
-	system := verifySystem
-	if l := in.Repo.LearningsBlock(); l != "" {
-		system += "\n\n" + learningsPreamble + " A finding that contradicts a team learning is a false positive.\n" + l
-	}
-	if g := rootGuidelines(in.Guidelines); g != "" {
-		system += "\n\nRepository guidelines (from the target branch):\n" + g
-	}
 	verifier := e.LLM
 	if e.VerifyLLM != nil {
 		verifier = e.VerifyLLM
 	}
-	resp, err := complete(ctx, verifier, "verification", llm.Request{
-		System:   system,
-		Messages: []llm.Message{{Role: llm.User, Content: b.String()}},
-		Schema:   verifySchema,
-	})
 	var out verifyOutput
-	if err == nil {
-		err = json.Unmarshal(resp.JSON, &out)
+	var usage llm.Usage
+	var err error
+	partial := ""
+	if sh != nil {
+		out, usage, partial, err = e.verifyShared(ctx, res, in, byPath, sh, findings, candidates)
+	} else {
+		out, usage, err = e.verifyPerStep(ctx, res, in, byPath, contents, xf, findings, candidates, verifier)
 	}
 	if err != nil {
 		res.Verification = &Verification{Model: verifier.Name(), Error: err.Error()}
 		res.Errors = append(res.Errors, "verification: "+err.Error())
 		return findings
 	}
-	res.Usage = res.Usage.Add(resp.Usage)
-	v := &Verification{Ran: true, Model: verifier.Name()}
+	res.Usage = res.Usage.Add(usage)
+	v := &Verification{Ran: true, Model: verifier.Name(), Error: partial}
 
 	drop := map[int]bool{}
 	for _, vd := range out.Verdicts {
@@ -330,4 +258,94 @@ func (e *Engine) verify(ctx context.Context, res *Result, in Input, byPath map[s
 	res.Dropped += v.FalsePositives
 	res.Verification = v
 	return kept
+}
+
+// verifyPerStep is the verification call of the per-step layout: one call
+// over the files with candidates, with its own system prompt.
+func (e *Engine) verifyPerStep(ctx context.Context, res *Result, in Input, byPath map[string]*diff.File, contents map[string]string, xf *crossFile, findings []Finding, candidates []int, verifier llm.Client) (verifyOutput, llm.Usage, error) {
+	files := map[string]bool{}
+	for _, i := range candidates {
+		files[findings[i].Path] = true
+	}
+	if len(files) == 0 {
+		for p := range byPath {
+			files[p] = true
+		}
+	}
+	var b strings.Builder
+	b.WriteString(prContext(in.PR))
+	budget := e.Limits.BatchTokens * 4
+	var sent []string
+	for _, p := range sortedKeys(files) {
+		f := byPath[p]
+		if f == nil {
+			continue
+		}
+		block := fileBlock(f, f.Hunks, append(in.Repo.InstructionsFor(f.Path), nestedFor(in.Guidelines, f.Path)...), e.contextBlock(contents[f.Path], f.Hunks), "")
+		if b.Len()+len(block) > budget {
+			block = fileBlock(f, f.Hunks, nil, "", "")
+			if b.Len()+len(block) > budget {
+				continue
+			}
+		}
+		b.WriteString(block)
+		sent = append(sent, p)
+	}
+	// Other changed files, and their added lines that name what a finding
+	// names: a finding about something "missing" may be wrong because
+	// another file of the PR adds it (issue #79).
+	var all []*diff.File
+	for _, p := range sortedKeys(keysOf(byPath)) {
+		all = append(all, byPath[p])
+	}
+	var cands []Finding
+	for _, i := range candidates {
+		cands = append(cands, findings[i])
+	}
+	// Both are small and decide "missing" findings: they get a floor even
+	// when the files above used up the budget.
+	extra := manifestBlock(all, res.FileSummaries, verifyManifestNote, max(4000, (budget-b.Len())/5))
+	extra += evidenceBlock(cands, all, max(4000, (budget-b.Len()-len(extra))/3))
+	// Related code from other files can confirm a finding (a caller left
+	// behind) or disprove it (the callee already handles the case).
+	skip := map[string]bool{}
+	for _, p := range sent {
+		skip[p] = true
+	}
+	b.WriteString(xf.block(sent, skip, (budget-b.Len()-len(extra))/4))
+	b.WriteString(extra)
+	b.WriteString("\n<candidate_findings>\n")
+	for n, i := range candidates {
+		f := findings[i]
+		fmt.Fprintf(&b, "%d. [%s/%s] %s:%s %s\n   %s\n", n+1, f.Severity, f.Category, f.Path, lineRange(f), f.Title, strings.ReplaceAll(f.Body, "\n", " "))
+	}
+	if len(candidates) == 0 {
+		b.WriteString("(none)\n")
+	}
+	if e.Limits.VerifyCanAdd {
+		b.WriteString("</candidate_findings>\n\nVerify each candidate finding by its number and report clearly missed major issues.")
+	} else {
+		b.WriteString("</candidate_findings>\n\nVerify each candidate finding by its number. Return an empty missed array.")
+	}
+
+	system := verifySystem
+	if l := in.Repo.LearningsBlock(); l != "" {
+		system += "\n\n" + learningsPreamble + " A finding that contradicts a team learning is a false positive.\n" + l
+	}
+	if g := rootGuidelines(in.Guidelines); g != "" {
+		system += "\n\nRepository guidelines (from the target branch):\n" + g
+	}
+	resp, err := complete(ctx, verifier, "verification", llm.Request{
+		System:   system,
+		Messages: []llm.Message{{Role: llm.User, Content: b.String()}},
+		Schema:   verifySchema,
+	})
+	if err != nil {
+		return verifyOutput{}, llm.Usage{}, err
+	}
+	var out verifyOutput
+	if err := json.Unmarshal(resp.JSON, &out); err != nil {
+		return verifyOutput{}, llm.Usage{}, err
+	}
+	return out, resp.Usage, nil
 }

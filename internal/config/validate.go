@@ -82,6 +82,11 @@ func (c *Config) Check() error {
 	default:
 		errs = append(errs, fmt.Errorf("review.verify_can_drop %q: want confident, minor or all", c.Review.VerifyCanDrop))
 	}
+	switch c.Review.PromptLayout {
+	case "", "auto", "shared", "per_step":
+	default:
+		errs = append(errs, fmt.Errorf("review.prompt_layout %q: want auto, shared or per_step", c.Review.PromptLayout))
+	}
 	switch c.Review.Defaults.Profile {
 	case "", Chill, Balanced, Assertive:
 	default:

@@ -73,6 +73,18 @@ type Review struct {
 	// missed. Off by default: additions skip verification themselves, and a
 	// real run posted a false "command injection" that way.
 	VerifyCanAdd bool `yaml:"verify_can_add"`
+	// PromptLayout arranges the prompts of one review for prompt caching
+	// (issue #86). "per_step": each step (review batch, verification,
+	// walkthrough) has its own system prompt and structured-output tool, as
+	// before. "shared": review batches and verification get the same system
+	// prompt and start with the same PR and diff text, followed by the
+	// step's own task and JSON schema, so a model that caches prompts reads
+	// the diff from the cache instead of writing it again; verification
+	// then runs once per review batch. The walkthrough keeps its own prompt. "auto" (default): shared for models
+	// that cache prompts (Bedrock Kimi K3/K3.1, Nova and Claude; Anthropic;
+	// OpenAI; DeepSeek; Gemini), per_step for the rest, and per_step after
+	// the first batch when it shows no cache use.
+	PromptLayout string `yaml:"prompt_layout"`
 	// Passes runs the reviewer this many times per batch (1 to 3) and keeps
 	// the union of the findings, merged and then verified. Models vary from
 	// run to run; a second pass catches issues one run misses, at the cost
