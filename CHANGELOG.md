@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.14.0](https://github.com/divmora/code-review-bot/compare/v0.13.0...v0.14.0) (2026-12-21)
+
+
+### Features
+
+* **llm:** add reasoning_effort and request_fields to model profiles ([#92](https://github.com/divmora/code-review-bot/issues/92)) ([1387a74](https://github.com/divmora/code-review-bot/commit/1387a7414f91f2747d6619e42ec0e72963b4a224)), refs [#86](https://github.com/divmora/code-review-bot/issues/86)
+* **review:** share the PR and diff prefix across steps for prompt caching ([#91](https://github.com/divmora/code-review-bot/issues/91)) ([3162ecb](https://github.com/divmora/code-review-bot/commit/3162ecbfbbcddc2623a15b635944327e658ac030)), refs [#86](https://github.com/divmora/code-review-bot/issues/86)
+
+
+### Bug Fixes
+
+* **llm:** cache only the system prompt on Bedrock and report cache use ([#87](https://github.com/divmora/code-review-bot/issues/87)) ([82b5aa3](https://github.com/divmora/code-review-bot/commit/82b5aa332ac37d0fd7cfd25d17922e8c90ed13cf))
+
 ## [0.13.0](https://github.com/divmora/code-review-bot/compare/v0.12.1...v0.13.0) (2026-12-13)
 
 
