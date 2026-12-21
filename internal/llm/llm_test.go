@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/aws/smithy-go"
 	"io"
 	"log/slog"
 	"net/http"
@@ -12,6 +11,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/aws/smithy-go"
 )
 
 var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
