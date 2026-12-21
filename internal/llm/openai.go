@@ -165,6 +165,9 @@ func (c *openAIClient) Complete(ctx context.Context, req Request) (*Response, er
 	if t := firstTemp(req.Temperature, c.cfg.Temperature); t != nil {
 		body["temperature"] = *t
 	}
+	for k, v := range c.cfg.extraFields() {
+		body[k] = v
+	}
 	if req.nativeSchema() {
 		switch c.spec.structured {
 		case "json_schema":
