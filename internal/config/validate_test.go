@@ -25,6 +25,7 @@ func TestStrict(t *testing.T) {
 		"bad fallback":      {"model: openai:x\nfallback: [nope:y]\n", `unknown provider "nope"`},
 		"bad verify model":  {"model: openai:x\nreview: {verify_model: ghost}\n", "review.verify_model"},
 		"bad verify drop":   {"model: openai:x\nreview: {verify_can_drop: some}\n", "verify_can_drop"},
+		"bad prompt layout": {"model: openai:x\nreview: {prompt_layout: cached}\n", "review.prompt_layout"},
 		"bad profile":       {"model: openai:x\nreview: {defaults: {profile: wild}}\n", "review.defaults.profile"},
 		"no model":          {"models:\n  a: {provider: openai, model: x}\n  b: {provider: openai, model: y}\n", "no model selected"},
 	} {

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -45,6 +46,57 @@ type Request struct {
 	MaxTokens   int      // 0 means the model config default
 	Temperature *float64 // nil means the provider default
 	Schema      *Schema
+	// Prefix is the start of the first user message, shared byte for byte
+	// by several requests (the PR and its diff). Providers that take cache
+	// markers put one right after it, so the system prompt and the prefix
+	// are the cached part and only the rest is new input (issue #86).
+	Prefix string
+	// SchemaInPrompt asks for Schema with an instruction at the end of the
+	// last user message instead of the provider's own mechanism (forced
+	// tool, response_format). Requests for different schemas then keep
+	// identical prefixes, which prompt caches need; the JSON is parsed from
+	// the answer text.
+	SchemaInPrompt bool
+}
+
+// nativeSchema reports whether the provider's own structured-output
+// mechanism should be used.
+func (r Request) nativeSchema() bool { return r.Schema != nil && !r.SchemaInPrompt }
+
+// promptMessages returns the messages with Prefix leading the first user
+// message and, with SchemaInPrompt, the schema instruction ending the last
+// user message. Providers that place cache markers inside the prefix
+// build their blocks themselves.
+func (r Request) promptMessages() []Message {
+	return r.withSchemaText(r.withPrefix(r.Messages))
+}
+
+func (r Request) withPrefix(msgs []Message) []Message {
+	if r.Prefix == "" {
+		return msgs
+	}
+	out := append([]Message(nil), msgs...)
+	for i, m := range out {
+		if m.Role == User {
+			out[i].Content = r.Prefix + m.Content
+			return out
+		}
+	}
+	return append([]Message{{Role: User, Content: r.Prefix}}, out...)
+}
+
+func (r Request) withSchemaText(msgs []Message) []Message {
+	if r.Schema == nil || !r.SchemaInPrompt {
+		return msgs
+	}
+	out := append([]Message(nil), msgs...)
+	for i := len(out) - 1; i >= 0; i-- {
+		if out[i].Role == User {
+			out[i].Content += schemaInstruction(r.Schema)
+			return out
+		}
+	}
+	return append(out, Message{Role: User, Content: strings.TrimSpace(schemaInstruction(r.Schema))})
 }
 
 // Usage reports token counts when the provider returns them.
@@ -105,6 +157,24 @@ func StructuredMode(c Client) string {
 		return r.StructuredMode()
 	}
 	return ""
+}
+
+// PromptCacher is implemented by clients that know whether their model
+// caches prompts, on its own or through the cache markers the client
+// sends. The review engine lays its prompts out around a shared prefix
+// only for such models: without a cache, repeating the diff in every step
+// only adds input.
+type PromptCacher interface {
+	CachesPrompts() bool
+}
+
+// CachesPrompts reports whether c's model caches prompts; false when the
+// client cannot tell.
+func CachesPrompts(c Client) bool {
+	if p, ok := c.(PromptCacher); ok {
+		return p.CachesPrompts()
+	}
+	return false
 }
 
 // APIError is an HTTP-level failure from a provider.

@@ -69,9 +69,13 @@ type geminiResponse struct {
 	ModelVersion string `json:"modelVersion"`
 }
 
+// CachesPrompts implements PromptCacher: Gemini 2.5 and later cache
+// repeated prompt prefixes implicitly.
+func (c *geminiClient) CachesPrompts() bool { return true }
+
 func (c *geminiClient) Complete(ctx context.Context, req Request) (*Response, error) {
-	contents := make([]geminiContent, 0, len(req.Messages))
-	for _, m := range req.Messages {
+	contents := make([]geminiContent, 0, len(req.Messages)+1)
+	for _, m := range req.promptMessages() {
 		role := "user"
 		if m.Role == Assistant {
 			role = "model"
@@ -86,7 +90,7 @@ func (c *geminiClient) Complete(ctx context.Context, req Request) (*Response, er
 	if t := firstTemp(req.Temperature, c.cfg.Temperature); t != nil {
 		gen["temperature"] = *t
 	}
-	if req.Schema != nil {
+	if req.nativeSchema() {
 		gen["responseMimeType"] = "application/json"
 		gen["responseJsonSchema"] = req.Schema.JSON
 	}

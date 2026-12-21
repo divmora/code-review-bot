@@ -43,6 +43,10 @@ func (c *anthropicClient) Name() string { return "anthropic:" + c.cfg.Model }
 // StructuredMode implements StructuredReporter.
 func (c *anthropicClient) StructuredMode() string { return "forced_tool" }
 
+// CachesPrompts implements PromptCacher: requests with a Prefix carry a
+// cache marker unless prompt_cache is off.
+func (c *anthropicClient) CachesPrompts() bool { return c.cfg.PromptCache != PromptCacheOff }
+
 type anthropicResponse struct {
 	Model      string `json:"model"`
 	StopReason string `json:"stop_reason"`
@@ -62,9 +66,30 @@ type anthropicResponse struct {
 }
 
 func (c *anthropicClient) Complete(ctx context.Context, req Request) (*Response, error) {
-	msgs := make([]map[string]any, 0, len(req.Messages))
-	for _, m := range req.Messages {
+	// The prefix is a block of its own with a cache marker after it:
+	// Anthropic caches nothing without one.
+	cache := req.Prefix != "" && c.cfg.PromptCache != PromptCacheOff
+	plain := req
+	if cache {
+		plain.Prefix = ""
+	}
+	msgs := make([]map[string]any, 0, len(req.Messages)+1)
+	prefixed := false
+	for _, m := range plain.promptMessages() {
+		if cache && !prefixed && m.Role == User {
+			prefixed = true
+			msgs = append(msgs, map[string]any{"role": string(m.Role), "content": []map[string]any{
+				{"type": "text", "text": req.Prefix, "cache_control": map[string]any{"type": "ephemeral"}},
+				{"type": "text", "text": m.Content},
+			}})
+			continue
+		}
 		msgs = append(msgs, map[string]any{"role": string(m.Role), "content": m.Content})
+	}
+	if cache && !prefixed {
+		msgs = append([]map[string]any{{"role": "user", "content": []map[string]any{
+			{"type": "text", "text": req.Prefix, "cache_control": map[string]any{"type": "ephemeral"}},
+		}}}, msgs...)
 	}
 	maxTok := req.MaxTokens
 	if maxTok == 0 {
@@ -77,7 +102,7 @@ func (c *anthropicClient) Complete(ctx context.Context, req Request) (*Response,
 	if t := firstTemp(req.Temperature, c.cfg.Temperature); t != nil {
 		body["temperature"] = *t
 	}
-	if req.Schema != nil {
+	if req.nativeSchema() {
 		// Forced tool use is Anthropic's structured-output mechanism: the
 		// tool input is the JSON object.
 		name := schemaName(req.Schema)
