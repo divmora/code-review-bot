@@ -72,6 +72,16 @@ type fakeGitHub struct {
 	prReads    int
 	pushAt     int
 	pushedHead string
+	// From the endAt-th read of the PR on, it is closed (merged with
+	// endMerged): merged or closed during the review (issue #84).
+	endAt     int
+	endMerged bool
+	// approveStatus makes an approving review fail with that HTTP status;
+	// with endOnApprove the PR is merged as the call arrives.
+	approveStatus int
+	endOnApprove  bool
+	approvals     int
+	repoConfig    string // added to .codereview.yaml
 }
 
 func (g *fakeGitHub) handler(t *testing.T) http.Handler {
@@ -94,7 +104,24 @@ func (g *fakeGitHub) handler(t *testing.T) http.Handler {
 			if g.pushAt > 0 && g.prReads >= g.pushAt {
 				head = g.pushedHead
 			}
-			_, _ = fmt.Fprintf(w, `{"title":"feat: handler","body":"adds A","draft":false,"state":%q,"merged":%v,"html_url":"https://github.com/o/r/pull/7","user":{"login":"dev"},"head":{"ref":"feat","sha":%q},"base":{"ref":"main","sha":"base1"}}`, state, g.merged, head)
+			merged := g.merged
+			if g.endAt > 0 && g.prReads >= g.endAt {
+				state, merged = "closed", g.endMerged
+			}
+			_, _ = fmt.Fprintf(w, `{"title":"feat: handler","body":"adds A","draft":false,"state":%q,"merged":%v,"html_url":"https://github.com/o/r/pull/7","user":{"login":"dev"},"head":{"ref":"feat","sha":%q},"base":{"ref":"main","sha":"base1"}}`, state, merged, head)
+		case r.Method == "GET" && p == "/repos/o/r/pulls/7/reviews":
+			_, _ = io.WriteString(w, `[]`)
+		case r.Method == "POST" && p == "/repos/o/r/pulls/7/reviews" && body["event"] == "APPROVE":
+			if g.endOnApprove {
+				g.endAt, g.endMerged = 1, true
+			}
+			if g.approveStatus != 0 {
+				w.WriteHeader(g.approveStatus)
+				_, _ = io.WriteString(w, `{"message":"401 Unauthorized"}`)
+				return
+			}
+			g.approvals++
+			_, _ = io.WriteString(w, `{}`)
 		case r.Method == "GET" && p == "/user":
 			_, _ = io.WriteString(w, `{"login":"review-bot"}`)
 		case r.Method == "GET" && p == "/repos/o/r/pulls/7/files":
@@ -105,7 +132,7 @@ func (g *fakeGitHub) handler(t *testing.T) http.Handler {
 				if r.URL.Query().Get("ref") != "base1" {
 					t.Errorf("repo config must be read from the base commit, got ref=%s", r.URL.Query().Get("ref"))
 				}
-				_, _ = io.WriteString(w, "profile: assertive\ninstructions: Never panic in library code.\n")
+				_, _ = io.WriteString(w, "profile: assertive\ninstructions: Never panic in library code.\n"+g.repoConfig)
 				return
 			}
 			if strings.HasSuffix(p, "/AGENTS.md") && !strings.Contains(p, "/contents/app/") {
@@ -632,5 +659,107 @@ func TestReviewPostsWhenHeadUnchanged(t *testing.T) {
 	}
 	if out.Stale || out.Posted != 1 || len(gh.issueNotes) != 1 {
 		t.Errorf("stale=%v posted=%d notes=%d", out.Stale, out.Posted, len(gh.issueNotes))
+	}
+}
+
+// Issue #84: the PR is merged or closed while the model runs. The findings
+// are still posted, with a note in the summary, and the bot doesn't try
+// to approve: the outcome is not_needed, not failed.
+func TestApprovalNotNeededWhenMergedDuringReview(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		merged bool
+		state  string
+	}{
+		{"merged", true, vcs.StateMerged},
+		{"closed without merging", false, vcs.StateClosed},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			llmSrv, _ := fakeLLM(t, staleReviewJSON)
+			gh := &fakeGitHub{head: "head1", endAt: 2, endMerged: c.merged}
+			ghSrv := httptest.NewServer(gh.handler(t))
+			defer ghSrv.Close()
+			r := newRunner(t, llmSrv.URL)
+			client := vcs.NewGitHub(ghSrv.URL, vcs.StaticToken("t"))
+			out, err := r.Review(context.Background(), client, vcs.Ref{Platform: vcs.GitHub, Host: "github.com", Repo: "o/r", Number: 7},
+				Options{Post: true, Approval: &Approval{}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out.Stale || out.Posted != 1 || len(gh.issueNotes) != 1 {
+				t.Fatalf("findings should still be posted: stale=%v posted=%d notes=%d", out.Stale, out.Posted, len(gh.issueNotes))
+			}
+			if out.EndedDuringReview != c.state || out.Approval != ApprovalNotNeeded || out.ApprovalReason != c.state+" before the review finished" {
+				t.Errorf("ended=%q approval=%q %q", out.EndedDuringReview, out.Approval, out.ApprovalReason)
+			}
+			if gh.approvals != 0 {
+				t.Errorf("approved a %s PR", c.state)
+			}
+			if !strings.Contains(gh.summary, "This pull request was "+c.state+" before this review finished.") {
+				t.Errorf("summary should say why there's no approval: %s", gh.summary)
+			}
+		})
+	}
+}
+
+// approvableConfig lets a clean review approve (go.sum isn't unreviewed).
+const approvableConfig = "path_filters: [\"!go.sum\"]\n"
+
+// Merged after the last check, as the approval call arrives: GitLab answers
+// 401 there. One more read turns failed into not_needed.
+func TestApprovalNotNeededWhenMergedDuringApproveCall(t *testing.T) {
+	llmSrv, _ := fakeLLM(t, `{"files":[{"path":"app.go","summary":"A now panics."}],"comments":[]}`)
+	gh := &fakeGitHub{head: "head1", repoConfig: approvableConfig, approveStatus: 401, endOnApprove: true}
+	ghSrv := httptest.NewServer(gh.handler(t))
+	defer ghSrv.Close()
+	r := newRunner(t, llmSrv.URL)
+	client := vcs.NewGitHub(ghSrv.URL, vcs.StaticToken("t"))
+	out, err := r.Review(context.Background(), client, vcs.Ref{Platform: vcs.GitHub, Host: "github.com", Repo: "o/r", Number: 7},
+		Options{Post: true, Approval: &Approval{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Approval != ApprovalNotNeeded || out.EndedDuringReview != vcs.StateMerged {
+		t.Errorf("approval=%q %q ended=%q", out.Approval, out.ApprovalReason, out.EndedDuringReview)
+	}
+}
+
+// A real 401 on an open PR is still a failure.
+func TestApprovalFailedOnOpenPR(t *testing.T) {
+	llmSrv, _ := fakeLLM(t, `{"files":[{"path":"app.go","summary":"A now panics."}],"comments":[]}`)
+	gh := &fakeGitHub{head: "head1", repoConfig: approvableConfig, approveStatus: 401}
+	ghSrv := httptest.NewServer(gh.handler(t))
+	defer ghSrv.Close()
+	r := newRunner(t, llmSrv.URL)
+	client := vcs.NewGitHub(ghSrv.URL, vcs.StaticToken("t"))
+	out, err := r.Review(context.Background(), client, vcs.Ref{Platform: vcs.GitHub, Host: "github.com", Repo: "o/r", Number: 7},
+		Options{Post: true, Approval: &Approval{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Approval != ApprovalFailed || !strings.Contains(out.ApprovalReason, "401") || out.EndedDuringReview != "" {
+		t.Errorf("approval=%q %q ended=%q", out.Approval, out.ApprovalReason, out.EndedDuringReview)
+	}
+	if strings.Contains(gh.summary, "before this review finished") {
+		t.Errorf("no merge note for an open PR: %s", gh.summary)
+	}
+}
+
+// Reviewing a PR that was already merged (by hand, not --auto): no approval
+// call, and it isn't counted as merged during the review.
+func TestApprovalNotNeededForMergedPR(t *testing.T) {
+	llmSrv, _ := fakeLLM(t, `{"files":[{"path":"app.go","summary":"A now panics."}],"comments":[]}`)
+	gh := &fakeGitHub{head: "head1", state: "closed", merged: true}
+	ghSrv := httptest.NewServer(gh.handler(t))
+	defer ghSrv.Close()
+	r := newRunner(t, llmSrv.URL)
+	client := vcs.NewGitHub(ghSrv.URL, vcs.StaticToken("t"))
+	out, err := r.Review(context.Background(), client, vcs.Ref{Platform: vcs.GitHub, Host: "github.com", Repo: "o/r", Number: 7},
+		Options{Post: true, Approval: &Approval{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Approval != ApprovalNotNeeded || out.ApprovalReason != "the pull request is merged" || out.EndedDuringReview != "" || gh.approvals != 0 {
+		t.Errorf("approval=%q %q ended=%q approvals=%d", out.Approval, out.ApprovalReason, out.EndedDuringReview, gh.approvals)
 	}
 }

@@ -115,6 +115,11 @@ type Outcome struct {
 	// alone. CurrentHead is the head the code host reported then.
 	Stale       bool
 	CurrentHead string
+	// EndedDuringReview is the PR's state (vcs.StateMerged or
+	// vcs.StateClosed) when it was open as the review started and merged
+	// or closed before the bot approved (issue #84): the findings are
+	// still posted, the approval is ApprovalNotNeeded. "" otherwise.
+	EndedDuringReview string
 }
 
 // flagOr is a flag's value when given, else the config's (default false).
@@ -441,7 +446,9 @@ func (r *Runner) Review(ctx context.Context, c vcs.Client, ref vcs.Ref, opts Opt
 		// The review took a while; a push may have landed meanwhile.
 		// Comments, labels and an approval for an outdated commit would
 		// land on the new head (or next to a review of it), so write none.
-		if head, moved := r.headMoved(ctx, c, ref, pr); moved {
+		fresh := r.reread(ctx, c, ref, pr)
+		r.noteEnded(out, pr, fresh)
+		if head, moved := headMoved(pr, fresh); moved {
 			out.Stale, out.CurrentHead = true, head
 			r.Logger.Info("pull request head moved during the review; not posting it", "reviewed", pr.HeadSHA, "head", head)
 			if !statusDone {
@@ -489,7 +496,8 @@ func (r *Runner) Review(ctx context.Context, c vcs.Client, ref vcs.Ref, opts Opt
 	}
 	bot := r.botName(ctx, c, ref.Host)
 	summaryPH, titlePH := placeholders(rc, bot)
-	body := review.SummaryMarkdown(res, review.SummaryOptions{BotName: bot, Rejected: out.Rejected, Posted: out.Posted, Commands: r.Cfg.Review.Commands, TitlePlaceholder: titlePH})
+	body := review.SummaryMarkdown(res, review.SummaryOptions{BotName: bot, Rejected: out.Rejected, Posted: out.Posted, Commands: r.Cfg.Review.Commands, TitlePlaceholder: titlePH,
+		Ended: endedNote(out.EndedDuringReview, opts.Approval != nil)})
 	if err := c.UpsertSummary(ctx, pr, state, body); err != nil {
 		return out, fmt.Errorf("post summary: %w", err)
 	}
@@ -512,7 +520,8 @@ func (r *Runner) Review(ctx context.Context, c vcs.Client, ref vcs.Ref, opts Opt
 		}
 	}
 	if opts.Approval != nil {
-		if head, moved := r.headMoved(ctx, c, ref, pr); moved {
+		fresh := r.reread(ctx, c, ref, pr)
+		if head, moved := headMoved(pr, fresh); moved {
 			// Posting took long enough for a push: an approval (or its
 			// withdrawal) is for the new head's own review to decide.
 			out.Stale, out.CurrentHead = true, head
@@ -520,30 +529,91 @@ func (r *Runner) Review(ctx context.Context, c vcs.Client, ref vcs.Ref, opts Opt
 			r.Logger.Info("head moved before approving; approval left alone", "reviewed", pr.HeadSHA, "head", head)
 			return out, nil
 		}
+		r.noteEnded(out, pr, fresh)
+		if ended(fresh) || ended(pr) {
+			// Merged or closed: GitLab answers 401 to an approval of a
+			// merged MR, which reads like a bad token (issue #84).
+			out.Approval, out.ApprovalReason = r.notNeeded(out, pr, fresh)
+			return out, nil
+		}
 		// The last review was of this same head: an approval then was for it.
 		sameHead := state != nil && state.ReviewedSHA != "" && state.ReviewedSHA == pr.HeadSHA
 		out.Approval, out.ApprovalReason = r.approve(ctx, c, pr, res, *opts.Approval, bot, sameHead)
+		if out.Approval == ApprovalFailed {
+			// It may have been merged between the check and the call.
+			if fresh := r.reread(ctx, c, ref, pr); ended(fresh) {
+				r.noteEnded(out, pr, fresh)
+				out.Approval, out.ApprovalReason = r.notNeeded(out, pr, fresh)
+			}
+		}
 	}
 	return out, nil
 }
 
-// headMoved re-reads the PR and reports its head when it is no longer the
-// commit that was reviewed. Local reviews have no remote head, and a
-// failed re-read is logged and treated as unchanged (as before this
-// check), so a flaky API call doesn't lose a finished review.
-func (r *Runner) headMoved(ctx context.Context, c vcs.Client, ref vcs.Ref, pr *vcs.PR) (string, bool) {
-	if pr.HeadSHA == "" || c.Platform() == vcs.Local {
-		return "", false
+// reread fetches the PR again (its head and state may have changed during
+// the review). Local reviews have no remote PR, and a failed re-read is
+// logged and returns nil (treated as unchanged, as before these checks),
+// so a flaky API call doesn't lose a finished review.
+func (r *Runner) reread(ctx context.Context, c vcs.Client, ref vcs.Ref, pr *vcs.PR) *vcs.PR {
+	if c.Platform() == vcs.Local {
+		return nil
 	}
 	fresh, err := c.GetPR(ctx, ref)
 	if err != nil {
-		r.Logger.Warn("could not re-read the pull request head before posting", "error", err)
-		return "", false
+		r.Logger.Warn("could not re-read the pull request", "error", err)
+		return nil
 	}
-	if fresh.HeadSHA == "" || fresh.HeadSHA == pr.HeadSHA {
+	return fresh
+}
+
+// headMoved reports fresh's head when it is no longer the commit that
+// was reviewed (pr's).
+func headMoved(pr, fresh *vcs.PR) (string, bool) {
+	if fresh == nil || pr.HeadSHA == "" || fresh.HeadSHA == "" || fresh.HeadSHA == pr.HeadSHA {
 		return "", false
 	}
 	return fresh.HeadSHA, true
+}
+
+// ended says the PR is merged or closed (false for nil).
+func ended(pr *vcs.PR) bool {
+	return pr != nil && (pr.State == vcs.StateMerged || pr.State == vcs.StateClosed)
+}
+
+// noteEnded records that a PR that was open when the review started is
+// merged or closed now.
+func (r *Runner) noteEnded(out *Outcome, pr, fresh *vcs.PR) {
+	if out.EndedDuringReview == "" && !ended(pr) && ended(fresh) {
+		out.EndedDuringReview = fresh.State
+		r.Logger.Info("pull request "+fresh.State+" during the review", "pr", pr.URL)
+	}
+}
+
+// notNeeded is the approval outcome for a merged or closed PR.
+func (r *Runner) notNeeded(out *Outcome, pr, fresh *vcs.PR) (string, string) {
+	state := pr.State
+	if ended(fresh) {
+		state = fresh.State
+	}
+	reason := "the pull request is " + state
+	if out.EndedDuringReview != "" {
+		reason = state + " before the review finished"
+	}
+	r.Logger.Info("approval not needed", "reason", reason)
+	return ApprovalNotNeeded, reason
+}
+
+// endedNote is the summary's line for a PR merged or closed while it was
+// reviewed ("" otherwise).
+func endedNote(state string, approval bool) string {
+	if state == "" {
+		return ""
+	}
+	note := "This pull request was " + state + " before this review finished."
+	if approval {
+		note += " The bot doesn't approve a " + state + " pull request."
+	}
+	return note
 }
 
 // staleReason says why a review of an outdated head was not acted on.

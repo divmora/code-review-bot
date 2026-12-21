@@ -109,6 +109,9 @@ type SummaryOptions struct {
 	Commands bool
 	// TitlePlaceholder is mentioned next to a suggested title.
 	TitlePlaceholder string
+	// Ended is a note that the PR was merged or closed while it was
+	// reviewed (issue #84); "" for none.
+	Ended string
 }
 
 // Markers around the bot's block in the PR description.
@@ -197,6 +200,9 @@ func SummaryMarkdown(res *Result, opts SummaryOptions) string {
 	b.WriteString(vcs.SummaryMarker + "\n")
 	b.WriteString("## Walkthrough\n\n")
 	b.WriteString(strings.TrimSpace(res.Summary) + "\n\n")
+	if opts.Ended != "" {
+		b.WriteString("> [!NOTE]\n> " + opts.Ended + "\n\n")
+	}
 	if len(res.ConfigChanges) > 0 {
 		b.WriteString("> [!NOTE]\n> This PR changes the review configuration (" + codeList(res.ConfigChanges) + "). ")
 		b.WriteString("Reviews use the version on the target branch, so the new rules apply after this PR merges.\n\n")

@@ -37,6 +37,7 @@ const (
 	ApprovalUnchanged       = "unchanged"        // not enough to decide (partial, too large, nothing reviewed)
 	ApprovalFailed          = "failed"           // the code host refused (see the logs)
 	ApprovalStale           = "stale"            // the head moved during the review: left for the new head's review
+	ApprovalNotNeeded       = "not_needed"       // the PR was merged or closed: nothing to approve (issue #84)
 )
 
 // Verdicts of Decide.

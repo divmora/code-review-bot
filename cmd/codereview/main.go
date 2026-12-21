@@ -323,6 +323,12 @@ func cmdReview(ctx context.Context, args []string) error {
 				// and was not posted (or, after posting, not approved).
 				m["stale"], m["current_head_sha"] = true, out.CurrentHead
 			}
+			switch out.EndedDuringReview {
+			case vcs.StateMerged:
+				m["merged_during_review"] = true
+			case vcs.StateClosed:
+				m["closed_during_review"] = true
+			}
 			b, _ := json.MarshalIndent(m, "", "  ")
 			text = string(b) + "\n"
 		}
