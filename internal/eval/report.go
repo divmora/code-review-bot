@@ -74,6 +74,11 @@ func WriteText(w io.Writer, r *Report) error {
 		return err
 	}
 	for _, m := range r.Models {
+		if runs := len(m.Runs); m.CachedInputTokens > 0 || m.CacheWriteInputTokens > 0 {
+			_, _ = fmt.Fprintf(w, "%s prompt cache per run: %s read, %s written\n", m.Model, perRun(m.CachedInputTokens, runs), perRun(m.CacheWriteInputTokens, runs))
+		}
+	}
+	for _, m := range r.Models {
 		_, _ = fmt.Fprintf(w, "\n%s\n", m.Model)
 		for _, run := range m.Runs {
 			tag := run.Case

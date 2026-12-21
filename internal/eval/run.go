@@ -81,6 +81,9 @@ type ModelResult struct {
 	InputTokens       int `json:"input_tokens"`
 	OutputTokens      int `json:"output_tokens"`
 	CachedInputTokens int `json:"cached_input_tokens"`
+	// CacheWriteInputTokens is the part of InputTokens written to the
+	// provider's prompt cache (issue #86).
+	CacheWriteInputTokens int `json:"cache_write_input_tokens"`
 	// Calls counts LLM requests (review and verify; retries not counted).
 	Calls int `json:"calls"`
 	// CallErrors counts requests that failed after retries.
@@ -198,6 +201,7 @@ func runModel(ctx context.Context, m Model, cases []*Case, opt Options) (*ModelR
 		mr.InputTokens += r.Usage.InputTokens
 		mr.OutputTokens += r.Usage.OutputTokens
 		mr.CachedInputTokens += r.Usage.CachedInputTokens
+		mr.CacheWriteInputTokens += r.Usage.CacheWriteInputTokens
 		if r.Error != "" {
 			mr.FailedRuns++
 			// A failed run finds nothing: its expected issues count as missed.

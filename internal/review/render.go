@@ -449,7 +449,7 @@ func Markdown(res *Result) string {
 		}
 		b.WriteString("\n")
 	}
-	fmt.Fprintf(&b, "---\nModel `%s` · %d files reviewed · %d in / %d out tokens · %s\n", res.Model, len(res.Reviewed), res.Usage.InputTokens, res.Usage.OutputTokens, res.Duration.Round(1e8))
+	fmt.Fprintf(&b, "---\nModel `%s` · %d files reviewed · %d in%s / %d out tokens · %s\n", res.Model, len(res.Reviewed), res.Usage.InputTokens, cacheNote(res.Usage), res.Usage.OutputTokens, res.Duration.Round(1e8))
 	return b.String()
 }
 
@@ -518,8 +518,15 @@ func Text(res *Result, color bool) string {
 	if len(res.ConfigChanges) > 0 {
 		fmt.Fprintf(&b, "%s\n", paint("33", "note: this PR changes review config ("+strings.Join(res.ConfigChanges, ", ")+"); the target branch version was used"))
 	}
-	fmt.Fprintf(&b, "%s\n", paint("2", fmt.Sprintf("%d files reviewed, %d skipped · %s · %d in / %d out tokens · %s",
-		len(res.Reviewed), len(res.Skipped), res.Model, res.Usage.InputTokens, res.Usage.OutputTokens, res.Duration.Round(1e8))))
+	fmt.Fprintf(&b, "%s\n", paint("2", fmt.Sprintf("%d files reviewed, %d skipped · %s · %d in%s / %d out tokens · %s",
+		len(res.Reviewed), len(res.Skipped), res.Model, res.Usage.InputTokens, cacheNote(res.Usage), res.Usage.OutputTokens, res.Duration.Round(1e8))))
+	if steps := StepUsages(res.LLMCalls); len(steps) > 1 {
+		parts := make([]string, 0, len(steps))
+		for _, s := range steps {
+			parts = append(parts, fmt.Sprintf("%s %d in%s / %d out", s.Step, s.InputTokens, cacheNote(s.Usage), s.OutputTokens))
+		}
+		fmt.Fprintf(&b, "%s\n", paint("2", "tokens by step: "+strings.Join(parts, " · ")))
+	}
 	return b.String()
 }
 

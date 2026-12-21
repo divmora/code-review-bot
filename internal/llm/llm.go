@@ -54,6 +54,20 @@ type Usage struct {
 	// CachedInputTokens is the part of InputTokens served from a prompt
 	// cache (billed at a lower rate), when the provider reports it.
 	CachedInputTokens int
+	// CacheWriteInputTokens is the part of InputTokens written to a prompt
+	// cache, when the provider reports it. Some providers bill it above the
+	// plain input rate (Bedrock: 1.25x).
+	CacheWriteInputTokens int
+}
+
+// Add returns the sum of u and o.
+func (u Usage) Add(o Usage) Usage {
+	return Usage{
+		InputTokens:           u.InputTokens + o.InputTokens,
+		OutputTokens:          u.OutputTokens + o.OutputTokens,
+		CachedInputTokens:     u.CachedInputTokens + o.CachedInputTokens,
+		CacheWriteInputTokens: u.CacheWriteInputTokens + o.CacheWriteInputTokens,
+	}
 }
 
 // Response is a completion result.

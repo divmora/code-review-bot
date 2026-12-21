@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/aws/smithy-go"
 )
 
 var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -87,7 +89,7 @@ func capture(t *testing.T, status int, reply string, check func(r *http.Request,
 }
 
 func TestOpenAIStructured(t *testing.T) {
-	srv := capture(t, 200, `{"model":"gpt-x","choices":[{"message":{"content":"{\"ok\":true}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":3}}`,
+	srv := capture(t, 200, `{"model":"gpt-x","choices":[{"message":{"content":"{\"ok\":true}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":3,"prompt_tokens_details":{"cached_tokens":6}}}`,
 		func(r *http.Request, body map[string]any) {
 			if r.URL.Path != "/v1/chat/completions" {
 				t.Errorf("path = %s", r.URL.Path)
@@ -114,7 +116,7 @@ func TestOpenAIStructured(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(resp.JSON) != `{"ok":true}` || resp.Usage.InputTokens != 10 {
+	if string(resp.JSON) != `{"ok":true}` || resp.Usage.InputTokens != 10 || resp.Usage.CachedInputTokens != 6 {
 		t.Errorf("resp = %+v", resp)
 	}
 }
@@ -148,7 +150,7 @@ func TestOllamaJSONObjectNoKey(t *testing.T) {
 }
 
 func TestAnthropicToolUse(t *testing.T) {
-	srv := capture(t, 200, `{"model":"claude-x","stop_reason":"tool_use","content":[{"type":"tool_use","name":"result","input":{"ok":true}}],"usage":{"input_tokens":5,"output_tokens":2}}`,
+	srv := capture(t, 200, `{"model":"claude-x","stop_reason":"tool_use","content":[{"type":"tool_use","name":"result","input":{"ok":true}}],"usage":{"input_tokens":5,"output_tokens":2,"cache_read_input_tokens":40,"cache_creation_input_tokens":8}}`,
 		func(r *http.Request, body map[string]any) {
 			if r.Header.Get("x-api-key") != "k" || r.Header.Get("anthropic-version") == "" {
 				t.Errorf("headers = %v", r.Header)
@@ -172,10 +174,14 @@ func TestAnthropicToolUse(t *testing.T) {
 	if string(resp.JSON) != `{"ok":true}` || resp.StopReason != "tool_use" {
 		t.Errorf("resp = %+v", resp)
 	}
+	// Anthropic reports cache reads and writes outside input_tokens.
+	if u := resp.Usage; u.InputTokens != 53 || u.CachedInputTokens != 40 || u.CacheWriteInputTokens != 8 {
+		t.Errorf("resp = %+v", resp)
+	}
 }
 
 func TestGeminiSchema(t *testing.T) {
-	srv := capture(t, 200, `{"candidates":[{"content":{"parts":[{"text":"thinking","thought":true},{"text":"{\"ok\":true}"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":7,"candidatesTokenCount":1}}`,
+	srv := capture(t, 200, `{"candidates":[{"content":{"parts":[{"text":"thinking","thought":true},{"text":"{\"ok\":true}"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":7,"candidatesTokenCount":1,"cachedContentTokenCount":4}}`,
 		func(r *http.Request, body map[string]any) {
 			if !strings.HasSuffix(r.URL.Path, "/models/gemini-x:generateContent") {
 				t.Errorf("path = %s", r.URL.Path)
@@ -198,6 +204,9 @@ func TestGeminiSchema(t *testing.T) {
 	}
 	if string(resp.JSON) != `{"ok":true}` || resp.Text != `{"ok":true}` {
 		t.Errorf("thought parts must be dropped; resp = %+v", resp)
+	}
+	if u := resp.Usage; u.InputTokens != 7 || u.CachedInputTokens != 4 {
+		t.Errorf("usage = %+v", u)
 	}
 }
 
@@ -368,5 +377,148 @@ func TestStructuredMode(t *testing.T) {
 	chain := &fallback{clients: []Client{o, c}}
 	if got := StructuredMode(chain); got != "json_object" {
 		t.Fatalf("chain = %q", got)
+	}
+}
+
+func hasCachePoint(blocks []any) int {
+	for i, b := range blocks {
+		if _, ok := b.(map[string]any)["cachePoint"]; ok {
+			return i
+		}
+	}
+	return -1
+}
+
+// Issue #86: a cache point follows the system prompt so only the repeated
+// prefix is written to the cache, and cache reads and writes are reported.
+func TestBedrockPromptCache(t *testing.T) {
+	t.Setenv("AWS_ACCESS_KEY_ID", "AKIDTEST")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "secret")
+	t.Setenv("AWS_PROFILE", "")
+	t.Setenv("AWS_CONFIG_FILE", "/dev/null")
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", "/dev/null")
+	serve := func(rejectCache, rejectSystem bool, calls *[]map[string]any, denyCache ...bool) string {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			*calls = append(*calls, body)
+			fail := func(msg string) {
+				w.Header().Set("X-Amzn-ErrorType", "ValidationException")
+				w.WriteHeader(400)
+				_, _ = io.WriteString(w, `{"message":"`+msg+`"}`)
+			}
+			sys, _ := body["system"].([]any)
+			if rejectSystem && sys != nil {
+				fail("This model doesn't support system messages.")
+				return
+			}
+			first := body["messages"].([]any)[0].(map[string]any)["content"].([]any)
+			if rejectCache && (hasCachePoint(sys) >= 0 || hasCachePoint(first) >= 0) {
+				if len(denyCache) > 0 && denyCache[0] {
+					// What Bedrock answers for Kimi K2.5 (issue #86).
+					w.Header().Set("X-Amzn-ErrorType", "AccessDeniedException")
+					w.WriteHeader(403)
+					_, _ = io.WriteString(w, `{"message":"You invoked an unsupported model or your request did not allow prompt caching. See the documentation for more information."}`)
+					return
+				}
+				fail("Prompt caching is not supported for this model: remove cachePoint.")
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"output":{"message":{"role":"assistant","content":[{"text":"ok"}]}},"stopReason":"end_turn",`+
+				`"usage":{"inputTokens":100,"outputTokens":2,"totalTokens":1702,"cacheReadInputTokens":1500,"cacheWriteInputTokens":100}}`)
+		}))
+		t.Cleanup(srv.Close)
+		return srv.URL
+	}
+	req := Request{System: "be precise", Messages: []Message{{User, "the diff"}}}
+	for _, tc := range []struct {
+		name                     string
+		mode                     string
+		rejectCache, rejectSys   bool
+		denyCache                bool
+		wantSysCache, wantMsgPos int // index of the cache point, -1 for none
+		wantCalls                int
+	}{
+		{"auto on a model without cache points", "", false, false, false, -1, -1, 1},
+		{"system", "system", false, false, false, 1, -1, 1},
+		{"off", "OFF", false, false, false, -1, -1, 1},
+		{"rejected", "system", true, false, false, -1, -1, 2},
+		{"denied (403)", "system", true, false, true, -1, -1, 2},
+		{"system prompt in user message", "system", false, true, false, -1, 1, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls []map[string]any
+			c, err := New(ModelConfig{Provider: "bedrock", Model: "vendor.model-x", Region: "us-east-1", BaseURL: serve(tc.rejectCache, tc.rejectSys, &calls, tc.denyCache), MaxRetries: -1, PromptCache: tc.mode}, quiet)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, err := c.Complete(context.Background(), req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if u := resp.Usage; u.InputTokens != 1700 || u.CachedInputTokens != 1500 || u.CacheWriteInputTokens != 100 {
+				t.Errorf("usage = %+v", u)
+			}
+			if len(calls) != tc.wantCalls {
+				t.Fatalf("calls = %d, want %d", len(calls), tc.wantCalls)
+			}
+			last := calls[len(calls)-1]
+			sys, _ := last["system"].([]any)
+			if got := hasCachePoint(sys); got != tc.wantSysCache {
+				t.Errorf("system cache point at %d, want %d: %v", got, tc.wantSysCache, sys)
+			}
+			msg := last["messages"].([]any)[0].(map[string]any)["content"].([]any)
+			if got := hasCachePoint(msg); got != tc.wantMsgPos {
+				t.Errorf("message cache point at %d, want %d: %v", got, tc.wantMsgPos, msg)
+			}
+			if text := msg[len(msg)-1].(map[string]any)["text"]; text != "the diff" {
+				t.Errorf("last message block = %v, want the user content after the cache point", text)
+			}
+			// A rejected cache point is remembered.
+			before := len(calls)
+			if _, err := c.Complete(context.Background(), req); err != nil {
+				t.Fatal(err)
+			}
+			if len(calls)-before != 1 {
+				t.Errorf("fallback not remembered: %d extra calls", len(calls)-before)
+			}
+		})
+	}
+	if _, err := New(ModelConfig{Provider: "bedrock", Model: "m", Region: "us-east-1", PromptCache: "always"}, quiet); err == nil || !strings.Contains(err.Error(), "prompt_cache") {
+		t.Errorf("unknown prompt_cache: err = %v", err)
+	}
+}
+
+func TestBedrockCachesExplicitly(t *testing.T) {
+	for m, want := range map[string]bool{
+		"amazon.nova-pro-v1:0":       true,
+		"us.amazon.nova-2-lite-v1:0": true,
+		"anthropic.claude-x-v1:0":    true,
+		"in.moonshotai.kimi-k3.1":    false,
+		"moonshotai.kimi-k2.5":       false,
+		"arn:aws:bedrock:us-east-1:1:inference-profile/us.amazon.nova-micro-v1:0": true,
+	} {
+		if got := bedrockCachesExplicitly(m); got != want {
+			t.Errorf("%s: %v, want %v", m, got, want)
+		}
+	}
+}
+
+func TestCacheRejected(t *testing.T) {
+	for _, tc := range []struct {
+		code, msg string
+		want      bool
+	}{
+		{"AccessDeniedException", "You invoked an unsupported model or your request did not allow prompt caching.", true},
+		{"AccessDeniedException", "You don't have access to the model with the specified model ID.", false},
+		{"ValidationException", "cachePoint is not supported for this model", true},
+		{"ValidationException", "This model doesn't support system messages.", false},
+		{"ThrottlingException", "prompt caching", false},
+	} {
+		err := wrapAWSErr(&smithy.GenericAPIError{Code: tc.code, Message: tc.msg})
+		if got := cacheRejected(err); got != tc.want {
+			t.Errorf("%s %q: got %v, want %v", tc.code, tc.msg, got, tc.want)
+		}
 	}
 }

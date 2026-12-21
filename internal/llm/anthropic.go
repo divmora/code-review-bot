@@ -55,6 +55,9 @@ type anthropicResponse struct {
 	Usage struct {
 		InputTokens  int `json:"input_tokens"`
 		OutputTokens int `json:"output_tokens"`
+		// Not part of input_tokens.
+		CacheReadInputTokens     int `json:"cache_read_input_tokens"`
+		CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
 	} `json:"usage"`
 }
 
@@ -92,7 +95,12 @@ func (c *anthropicClient) Complete(ctx context.Context, req Request) (*Response,
 	resp := &Response{
 		Model:      firstNonEmpty(out.Model, c.cfg.Model),
 		StopReason: out.StopReason,
-		Usage:      Usage{InputTokens: out.Usage.InputTokens, OutputTokens: out.Usage.OutputTokens},
+		Usage: Usage{
+			InputTokens:           out.Usage.InputTokens + out.Usage.CacheReadInputTokens + out.Usage.CacheCreationInputTokens,
+			OutputTokens:          out.Usage.OutputTokens,
+			CachedInputTokens:     out.Usage.CacheReadInputTokens,
+			CacheWriteInputTokens: out.Usage.CacheCreationInputTokens,
+		},
 	}
 	// A forced tool call cut off by max_tokens carries partial input.
 	if err := truncated(c.Name(), req, c.cfg.MaxTokens, out.StopReason, out.Usage.OutputTokens); err != nil {

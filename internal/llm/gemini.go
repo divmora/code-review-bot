@@ -63,6 +63,8 @@ type geminiResponse struct {
 	UsageMetadata struct {
 		PromptTokenCount     int `json:"promptTokenCount"`
 		CandidatesTokenCount int `json:"candidatesTokenCount"`
+		// Part of promptTokenCount.
+		CachedContentTokenCount int `json:"cachedContentTokenCount"`
 	} `json:"usageMetadata"`
 	ModelVersion string `json:"modelVersion"`
 }
@@ -113,7 +115,11 @@ func (c *geminiClient) Complete(ctx context.Context, req Request) (*Response, er
 		Text:       text.String(),
 		Model:      firstNonEmpty(out.ModelVersion, c.cfg.Model),
 		StopReason: cand.FinishReason,
-		Usage:      Usage{InputTokens: out.UsageMetadata.PromptTokenCount, OutputTokens: out.UsageMetadata.CandidatesTokenCount},
+		Usage: Usage{
+			InputTokens:       out.UsageMetadata.PromptTokenCount,
+			OutputTokens:      out.UsageMetadata.CandidatesTokenCount,
+			CachedInputTokens: out.UsageMetadata.CachedContentTokenCount,
+		},
 	}
 	if err := truncated(c.Name(), req, c.cfg.MaxTokens, cand.FinishReason, resp.Usage.OutputTokens); err != nil {
 		return nil, err
