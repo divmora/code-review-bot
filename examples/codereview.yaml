@@ -15,6 +15,7 @@ models:
     model: <bedrock-model-or-inference-profile-id>   # e.g. us.<model-id> for cross-region profiles
     region: us-east-1              # credentials come from the AWS chain: env, SSO, IRSA, instance role
     # aws_profile: review-bot
+    # reasoning_effort: low        # Kimi K3/K3.1 reason at max by default; low cut eval cost 56% at the same recall
 
   openai:
     provider: openai
@@ -51,6 +52,8 @@ models:
   #   max_tokens: 8192   temperature: 0.2   timeout: 5m   max_retries: 3
   #   max_tokens_cap: 16384   # a call cut off at max_tokens is retried with twice the limit, up to this
   #   prompt_cache: auto      # off | system | auto: cache only the system prompt and tool schema (Bedrock; auto = Nova and Claude only)
+  #   reasoning_effort: low   # none | low | medium | high | xhigh | max (reasoning models; empty = provider default)
+  #   request_fields: {top_k: 40}   # extra provider fields (Bedrock additionalModelRequestFields / OpenAI body)
   #   headers: {X-Team: platform}
 
 # Let repos pick one of the profiles above with `model:` in .codereview.yaml.

@@ -205,6 +205,9 @@ func (c *bedrockClient) converse(ctx context.Context, req Request, forced, syste
 		inf.Temperature = aws.Float32(float32(*t))
 	}
 	in.InferenceConfig = inf
+	if extra := c.cfg.extraFields(); extra != nil {
+		in.AdditionalModelRequestFields = document.NewLazyDocument(extra)
+	}
 	if forced {
 		name := schemaName(req.Schema)
 		in.ToolConfig = &types.ToolConfiguration{

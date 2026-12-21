@@ -522,3 +522,53 @@ func TestCacheRejected(t *testing.T) {
 		}
 	}
 }
+
+// Issue #86 item 4: Kimi K3/K3.1 reason at max effort unless told otherwise.
+func TestReasoningEffortAndRequestFields(t *testing.T) {
+	t.Setenv("AWS_ACCESS_KEY_ID", "AKIDTEST")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "secret")
+	t.Setenv("AWS_PROFILE", "")
+	t.Setenv("AWS_CONFIG_FILE", "/dev/null")
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", "/dev/null")
+	var calls []map[string]any
+	srv := fakeBedrock(t, false, false, &calls)
+	c, err := New(ModelConfig{Provider: "bedrock", Model: "in.moonshotai.kimi-k3.1", Region: "ap-south-1", BaseURL: srv.URL, MaxRetries: -1,
+		ReasoningEffort: "low", RequestFields: map[string]any{"top_k": 5}}, quiet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Complete(context.Background(), Request{Messages: []Message{{User, "hi"}}}); err != nil {
+		t.Fatal(err)
+	}
+	extra, _ := calls[0]["additionalModelRequestFields"].(map[string]any)
+	if extra["reasoning_effort"] != "low" || extra["top_k"] != float64(5) {
+		t.Errorf("additionalModelRequestFields = %v", calls[0]["additionalModelRequestFields"])
+	}
+
+	// No effort and no fields: nothing extra is sent.
+	calls = nil
+	c, _ = New(ModelConfig{Provider: "bedrock", Model: "m", Region: "us-east-1", BaseURL: srv.URL, MaxRetries: -1}, quiet)
+	if _, err := c.Complete(context.Background(), Request{Messages: []Message{{User, "hi"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := calls[0]["additionalModelRequestFields"]; ok {
+		t.Errorf("unexpected additionalModelRequestFields: %v", calls[0])
+	}
+
+	osrv := capture(t, 200, `{"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}`, func(_ *http.Request, body map[string]any) {
+		if body["reasoning_effort"] != "medium" {
+			t.Errorf("openai body = %v", body)
+		}
+	})
+	o, err := New(ModelConfig{Provider: "openai", Model: "x", APIKey: "k", BaseURL: osrv.URL, ReasoningEffort: "medium"}, quiet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := o.Complete(context.Background(), Request{Messages: []Message{{User, "hi"}}}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := New(ModelConfig{Provider: "bedrock", Model: "m", Region: "us-east-1", ReasoningEffort: "lo"}, quiet); err == nil || !strings.Contains(err.Error(), "reasoning_effort") {
+		t.Errorf("typo must be rejected, got %v", err)
+	}
+}

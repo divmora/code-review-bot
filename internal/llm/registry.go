@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -59,6 +60,45 @@ type ModelConfig struct {
 	// the per-call diff after it should be billed as plain input. Providers
 	// without markers ignore it. See issue #86.
 	PromptCache string `yaml:"prompt_cache,omitempty" json:"prompt_cache,omitempty"`
+
+	// ReasoningEffort asks a reasoning model to think less or more: none,
+	// low, medium, high, xhigh or max. Empty leaves the provider default
+	// (Kimi K3/K3.1 on Bedrock default to max). Bedrock sends it as
+	// additionalModelRequestFields.reasoning_effort, OpenAI-compatible
+	// providers as reasoning_effort; Anthropic and Gemini ignore it.
+	// Bedrock does not reject unknown values, so they are checked here.
+	ReasoningEffort string `yaml:"reasoning_effort,omitempty" json:"reasoning_effort,omitempty"`
+
+	// RequestFields are extra provider-specific request fields, merged into
+	// Bedrock's additionalModelRequestFields or the top level of an
+	// OpenAI-compatible request body. Operator config only.
+	RequestFields map[string]any `yaml:"request_fields,omitempty" json:"request_fields,omitempty"`
+}
+
+var reasoningEfforts = []string{"none", "low", "medium", "high", "xhigh", "max"}
+
+// CheckReasoningEffort reports an unknown reasoning_effort value.
+func CheckReasoningEffort(s string) error {
+	if s == "" || slices.Contains(reasoningEfforts, s) {
+		return nil
+	}
+	return fmt.Errorf("reasoning_effort %q: want one of %s", s, strings.Join(reasoningEfforts, ", "))
+}
+
+// extraFields returns RequestFields plus reasoning_effort (which
+// request_fields may override), or nil when there are none.
+func (c ModelConfig) extraFields() map[string]any {
+	if c.ReasoningEffort == "" && len(c.RequestFields) == 0 {
+		return nil
+	}
+	out := map[string]any{}
+	if c.ReasoningEffort != "" {
+		out["reasoning_effort"] = c.ReasoningEffort
+	}
+	for k, v := range c.RequestFields {
+		out[k] = v
+	}
+	return out
 }
 
 // Prompt cache modes (ModelConfig.PromptCache).
@@ -154,6 +194,9 @@ func New(cfg ModelConfig, logger *slog.Logger) (Client, error) {
 		return nil, fmt.Errorf("provider %s: %w", cfg.Provider, err)
 	}
 	cfg.PromptCache = pc
+	if err := CheckReasoningEffort(cfg.ReasoningEffort); err != nil {
+		return nil, fmt.Errorf("provider %s: %w", cfg.Provider, err)
+	}
 	c, err := f(cfg, logger)
 	if err != nil {
 		return nil, fmt.Errorf("provider %s: %w", cfg.Provider, err)
