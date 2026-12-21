@@ -282,7 +282,10 @@ func (r *Runner) RepoConfig(ctx context.Context, c vcs.Client, pr *vcs.PR, ov *c
 }
 
 func (r *Runner) loadRepoConfig(ctx context.Context, c vcs.Client, pr *vcs.PR) (config.RepoConfig, error) {
-	ref := pr.BaseSHA
+	return r.loadRepoConfigAt(ctx, c, pr, pr.BaseSHA)
+}
+
+func (r *Runner) loadRepoConfigAt(ctx context.Context, c vcs.Client, pr *vcs.PR, ref string) (config.RepoConfig, error) {
 	data, err := c.FileContent(ctx, pr, r.Cfg.Review.RepoConfigFile, ref)
 	if err != nil {
 		if errors.Is(err, vcs.ErrNotFound) {

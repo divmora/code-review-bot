@@ -46,6 +46,13 @@ func signedParts(body string) (kind string, parts []string, ok bool) {
 		}
 		return "summary", []string{reviewedSHA(body), state}, true
 	}
+	if isIssueLabels(body) {
+		state := ""
+		if m := stateRawRe.FindStringSubmatch(body); m != nil {
+			state = m[1]
+		}
+		return "issue-labels", []string{state}, true
+	}
 	if m := fpRe.FindStringSubmatch(body); m != nil {
 		return "fp", []string{m[1]}, true
 	}

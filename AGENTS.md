@@ -6,7 +6,7 @@ Guidance for AI coding agents and contributors. Org-wide rules live in
 ## Layout
 
 ```
-cmd/codereview/   CLI: review (one PR per run), ask, learn, eval, models, ping, config validate, version
+cmd/codereview/   CLI: review (one PR per run), ask, labels (issues), learn, eval, models, ping, config validate, version
 pkg/diff/         unified diff parser, commentable-line logic, annotated rendering
 pkg/vcs/          code hosts: GitHub (token or App), GitLab, Bitbucket Cloud, local git; bot-state
                   markers (Bitbucket gets them as Markdown link references: no HTML there)

@@ -34,6 +34,7 @@ const usage = `codereview — AI code review for GitHub, GitLab and Bitbucket wi
 Usage:
   codereview review [PR_URL] [flags]   Review a pull/merge request (or local changes with --local)
   codereview ask PR_URL "question"     Ask a question about a pull/merge request
+  codereview labels ISSUE_URL [flags]  Pick the project's own labels for an issue (GitLab, GitHub)
   codereview models [flags]            Show providers, model profiles and the active model chain
   codereview ping [flags]              Send a tiny request to check model credentials
   codereview config validate [flags]   Check the config (and $CODEREVIEW_OVERRIDES) without calling a model
@@ -62,6 +63,8 @@ func main() {
 		err = cmdReview(ctx, os.Args[2:])
 	case "ask":
 		err = cmdAsk(ctx, os.Args[2:])
+	case "labels":
+		err = cmdLabels(ctx, os.Args[2:])
 	case "models":
 		err = cmdModels(os.Args[2:])
 	case "ping":
@@ -411,6 +414,143 @@ func cmdAsk(ctx context.Context, args []string) error {
 		return err
 	}
 	return writeReport("", ans+"\n")
+}
+
+// cmdLabels picks the project's own labels for one issue (issue #88), with
+// the same labels settings and rules as a pull request's labels.
+func cmdLabels(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("labels", flag.ExitOnError)
+	var c common
+	c.register(fs)
+	post := fs.Bool("post", false, "write one comment on the issue listing the labels (edited in place on a re-run) and, in apply mode, set them (default: print only)")
+	labels := fs.String("labels", "", "suggest or apply; default the repository config's labels.mode (off: nothing is picked)")
+	format := fs.String("format", "text", "output: text or json")
+	output := fs.String("output", "", "write the report to a file instead of stdout")
+	fs.Usage = func() {
+		_, _ = fmt.Fprintf(fs.Output(), "Usage: codereview labels ISSUE_URL [flags]\n\nPicks labels for a GitLab or GitHub issue from the project's labels that labels.allow matches.\n\n")
+		fs.PrintDefaults()
+	}
+	_ = fs.Parse(reorder(args))
+	if fs.NArg() != 1 {
+		fs.Usage()
+		return errors.New("usage: codereview labels ISSUE_URL [--post]")
+	}
+	if *format != "text" && *format != "json" {
+		return fmt.Errorf("unknown --format %q: want text or json", *format)
+	}
+	cfg, logger, err := c.setup()
+	if err != nil {
+		return err
+	}
+	ref, err := vcs.ParseIssueURL(fs.Arg(0))
+	if err != nil {
+		return err
+	}
+	ov, err := overridesFromEnv(cfg)
+	if err != nil {
+		return err
+	}
+	if *labels != "" {
+		switch *labels {
+		case config.LabelsOff, config.LabelsSuggest, config.LabelsApply:
+		default:
+			return fmt.Errorf("--labels %q: want off, suggest or apply", *labels)
+		}
+		if ov == nil {
+			ov = &config.Overrides{}
+		}
+		if ov.Labels == nil {
+			ov.Labels = &config.Labels{}
+		}
+		ov.Labels.Mode = *labels
+	}
+	runner := &app.Runner{Cfg: cfg, Logger: logger, ModelOverride: c.model}
+	client, err := runner.ClientFor(ref)
+	if err != nil {
+		return err
+	}
+	out, err := runner.LabelIssue(ctx, client, ref, *post, ov)
+	if err != nil {
+		return err
+	}
+	if out.SkipReason != "" {
+		logger.Info("labels skipped", "reason", out.SkipReason)
+	}
+	if *post && out.Posted {
+		logger.Info("published issue labels", "issue", ref.String())
+	}
+	return writeReport(*output, issueLabelsReport(out, *format))
+}
+
+// issueLabelsReport is the labels command's output.
+func issueLabelsReport(out *app.IssueLabelOutcome, format string) string {
+	if format == "json" {
+		m := map[string]any{
+			"issue_url": out.Issue.URL, "labels": out.Labels, "labels_usage": out.LabelsUsage,
+			"usage": out.LabelsUsage, "model": out.Model, "posted": out.Posted,
+		}
+		if out.SkipReason != "" {
+			m["skipped"], m["skip_reason"] = true, out.SkipReason
+		}
+		if out.Covered {
+			m["covered"] = true
+		}
+		if len(out.Errors) > 0 {
+			m["errors"] = out.Errors
+		}
+		b, _ := json.MarshalIndent(m, "", "  ")
+		return string(b) + "\n"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s\n", firstNonEmptyStr(out.Issue.URL, out.Issue.Ref.String()))
+	if out.SkipReason != "" {
+		b.WriteString("Not labelled: " + out.SkipReason + " (use --labels suggest or set labels.mode)\n")
+		return b.String()
+	}
+	lr := out.Labels
+	if lr == nil {
+		return b.String()
+	}
+	if len(lr.Suggested) == 0 {
+		b.WriteString("No label picked.\n")
+	}
+	for _, p := range lr.Suggested {
+		verb := "suggest"
+		if lr.Mode == config.LabelsApply && !p.SuggestOnly {
+			verb = "set"
+		}
+		fmt.Fprintf(&b, "  %-8s %s", verb, p.Name)
+		if p.Reason != "" {
+			b.WriteString("  (" + p.Reason + ")")
+		}
+		b.WriteString("\n")
+	}
+	if len(lr.Applied) > 0 {
+		b.WriteString("Added: " + strings.Join(lr.Applied, ", ") + "\n")
+	}
+	if len(lr.Removed) > 0 {
+		b.WriteString("Removed (the bot's own): " + strings.Join(lr.Removed, ", ") + "\n")
+	}
+	for _, s := range lr.Skipped {
+		if s.Label != "" {
+			fmt.Fprintf(&b, "  skipped  %s: %s\n", s.Label, s.Reason)
+		} else {
+			b.WriteString("  " + s.Reason + "\n")
+		}
+	}
+	for _, e := range out.Errors {
+		b.WriteString("Error: " + e + "\n")
+	}
+	return b.String()
+}
+
+func firstNonEmptyStr(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 func cmdModels(args []string) error {
