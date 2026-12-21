@@ -502,7 +502,7 @@ func issueLabelsReport(out *app.IssueLabelOutcome, format string) string {
 		return string(b) + "\n"
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s\n", firstNonEmptyStr(out.Issue.URL, out.Issue.Ref.String()))
+	fmt.Fprintf(&b, "%s\n", firstNonEmptyStr(out.Issue.URL, out.Issue.String()))
 	if out.SkipReason != "" {
 		b.WriteString("Not labelled: " + out.SkipReason + " (use --labels suggest or set labels.mode)\n")
 		return b.String()

@@ -95,7 +95,7 @@ func ParseIssueURL(raw string) (Ref, error) {
 		return Ref{Platform: GitLab, Host: u.Host, Repo: m[1], Number: n}, nil
 	}
 	if bbIssuePs.MatchString(u.Path) && (u.Host == "bitbucket.org" || u.Host == "www.bitbucket.org") {
-		return Ref{}, errors.New("Bitbucket Cloud issues have no labels")
+		return Ref{}, errors.New("issues on Bitbucket Cloud have no labels")
 	}
 	if m := ghIssue.FindStringSubmatch(u.Path); m != nil {
 		n, _ := strconv.Atoi(m[3])
