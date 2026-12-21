@@ -440,12 +440,12 @@ func TestBedrockPromptCache(t *testing.T) {
 		wantSysCache, wantMsgPos int // index of the cache point, -1 for none
 		wantCalls                int
 	}{
-		{"auto", "", false, false, false, 1, -1, 1},
+		{"auto on a model without cache points", "", false, false, false, -1, -1, 1},
 		{"system", "system", false, false, false, 1, -1, 1},
 		{"off", "OFF", false, false, false, -1, -1, 1},
-		{"rejected", "auto", true, false, false, -1, -1, 2},
-		{"denied (403)", "auto", true, false, true, -1, -1, 2},
-		{"system prompt in user message", "auto", false, true, false, -1, 1, 2},
+		{"rejected", "system", true, false, false, -1, -1, 2},
+		{"denied (403)", "system", true, false, true, -1, -1, 2},
+		{"system prompt in user message", "system", false, true, false, -1, 1, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls []map[string]any
@@ -487,6 +487,21 @@ func TestBedrockPromptCache(t *testing.T) {
 	}
 	if _, err := New(ModelConfig{Provider: "bedrock", Model: "m", Region: "us-east-1", PromptCache: "always"}, quiet); err == nil || !strings.Contains(err.Error(), "prompt_cache") {
 		t.Errorf("unknown prompt_cache: err = %v", err)
+	}
+}
+
+func TestBedrockCachesExplicitly(t *testing.T) {
+	for m, want := range map[string]bool{
+		"amazon.nova-pro-v1:0":       true,
+		"us.amazon.nova-2-lite-v1:0": true,
+		"anthropic.claude-x-v1:0":    true,
+		"in.moonshotai.kimi-k3.1":    false,
+		"moonshotai.kimi-k2.5":       false,
+		"arn:aws:bedrock:us-east-1:1:inference-profile/us.amazon.nova-micro-v1:0": true,
+	} {
+		if got := bedrockCachesExplicitly(m); got != want {
+			t.Errorf("%s: %v, want %v", m, got, want)
+		}
 	}
 }
 

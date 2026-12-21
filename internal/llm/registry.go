@@ -54,8 +54,8 @@ type ModelConfig struct {
 	// PromptCache controls the prompt-cache markers sent with each request:
 	// "off" sends none, "system" marks the end of the system prompt (and
 	// the tool schema before it) as cacheable, and "auto" (the default)
-	// picks what the provider supports, today the same as "system" on
-	// Bedrock. Only the marked prefix is meant to be written to the cache;
+	// picks what the provider supports: on Bedrock, "system" for Amazon
+	// Nova and Anthropic Claude models and nothing for the rest. Only the marked prefix is meant to be written to the cache;
 	// the per-call diff after it should be billed as plain input. Providers
 	// without markers ignore it. See issue #86.
 	PromptCache string `yaml:"prompt_cache,omitempty" json:"prompt_cache,omitempty"`

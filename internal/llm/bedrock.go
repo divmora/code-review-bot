@@ -30,8 +30,9 @@ func init() {
 // use or system prompts are detected on the first call, remembered, and
 // retried with the schema (and system prompt) in the messages instead.
 //
-// Prompt caching: with prompt_cache "system" or "auto", a cache point
-// follows the system prompt, so the tools and system prompt (the part that
+// Prompt caching: with prompt_cache "system" (or "auto" on a model that
+// takes cache points, see bedrockCachesExplicitly) a cache point follows
+// the system prompt, so the tools and system prompt (the part that
 // repeats across calls) are the cached prefix and the rest of the request
 // is plain input. Without any cache point, Bedrock caches some models
 // automatically and bills the whole prompt as a cache write on every call
@@ -112,7 +113,24 @@ func (c *bedrockClient) Complete(ctx context.Context, req Request) (*Response, e
 // cachePoints reports whether requests carry a cache point after the
 // system prompt.
 func (c *bedrockClient) cachePoints() bool {
-	return c.cfg.PromptCache != PromptCacheOff && !c.noCachePoint.Load()
+	switch {
+	case c.noCachePoint.Load(), c.cfg.PromptCache == PromptCacheOff:
+		return false
+	case c.cfg.PromptCache == PromptCacheAuto:
+		return bedrockCachesExplicitly(c.cfg.Model)
+	}
+	return true
+}
+
+// bedrockCachesExplicitly reports whether a Bedrock model accepts cache
+// points: Amazon Nova and Anthropic Claude. Others tested so far reject
+// them (Kimi K3.1 with a ValidationException, Kimi K2.5, DeepSeek, Qwen,
+// gpt-oss, GLM, MiniMax and Mistral with a 403; issue #86), so "auto"
+// does not spend a rejected call on them. The ID may carry an inference
+// profile prefix ("us.", "in.", "global.") or be an ARN.
+func bedrockCachesExplicitly(model string) bool {
+	m := strings.ToLower(model)
+	return strings.Contains(m, "amazon.nova") || strings.Contains(m, "anthropic.claude")
 }
 
 func cachePointBlock() types.CachePointBlock {
