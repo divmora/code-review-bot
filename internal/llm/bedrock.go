@@ -83,19 +83,21 @@ func (c *bedrockClient) StructuredMode() string {
 }
 
 func (c *bedrockClient) Complete(ctx context.Context, req Request) (*Response, error) {
-	for attempt := 0; attempt < 3; attempt++ {
+	for attempt := 0; attempt < 4; attempt++ {
 		forced := req.Schema != nil && !c.noForcedTool.Load()
 		cache := c.cachePoints()
 		resp, err := c.converse(ctx, req, forced, c.noSystem.Load(), cache)
 		if err == nil {
 			return resp, nil
 		}
+		if cache && cacheRejected(err) {
+			c.noCachePoint.Store(true)
+			continue
+		}
 		msg := strings.ToLower(validationMessage(err))
 		switch {
 		case msg == "":
 			return nil, err
-		case cache && strings.Contains(msg, "cach"):
-			c.noCachePoint.Store(true)
 		case forced && (strings.Contains(msg, "tool") || strings.Contains(msg, "toolchoice")):
 			c.noForcedTool.Store(true)
 		case !c.noSystem.Load() && req.System != "" && strings.Contains(msg, "system"):
@@ -219,6 +221,25 @@ func (c *bedrockClient) converse(ctx context.Context, req Request, forced, syste
 		resp.JSON = raw
 	}
 	return resp, nil
+}
+
+// cacheRejected reports whether Bedrock refused the request because of its
+// cache point. Models without prompt caching (Kimi K2.5, for one) answer
+// with a 403 AccessDeniedException ("... your request did not allow prompt
+// caching"), others with a ValidationException naming the cache point.
+func cacheRejected(err error) bool {
+	var api smithy.APIError
+	if !errors.As(err, &api) {
+		return false
+	}
+	msg := strings.ToLower(api.ErrorMessage())
+	switch api.ErrorCode() {
+	case "AccessDeniedException":
+		return strings.Contains(msg, "prompt caching")
+	case "ValidationException":
+		return strings.Contains(msg, "cach")
+	}
+	return false
 }
 
 // validationMessage returns the message of a Bedrock ValidationException,

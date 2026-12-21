@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/aws/smithy-go"
 	"io"
 	"log/slog"
 	"net/http"
@@ -395,7 +396,7 @@ func TestBedrockPromptCache(t *testing.T) {
 	t.Setenv("AWS_PROFILE", "")
 	t.Setenv("AWS_CONFIG_FILE", "/dev/null")
 	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", "/dev/null")
-	serve := func(rejectCache, rejectSystem bool, calls *[]map[string]any) string {
+	serve := func(rejectCache, rejectSystem bool, calls *[]map[string]any, denyCache ...bool) string {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
@@ -412,6 +413,13 @@ func TestBedrockPromptCache(t *testing.T) {
 			}
 			first := body["messages"].([]any)[0].(map[string]any)["content"].([]any)
 			if rejectCache && (hasCachePoint(sys) >= 0 || hasCachePoint(first) >= 0) {
+				if len(denyCache) > 0 && denyCache[0] {
+					// What Bedrock answers for Kimi K2.5 (issue #86).
+					w.Header().Set("X-Amzn-ErrorType", "AccessDeniedException")
+					w.WriteHeader(403)
+					_, _ = io.WriteString(w, `{"message":"You invoked an unsupported model or your request did not allow prompt caching. See the documentation for more information."}`)
+					return
+				}
 				fail("Prompt caching is not supported for this model: remove cachePoint.")
 				return
 			}
@@ -427,18 +435,20 @@ func TestBedrockPromptCache(t *testing.T) {
 		name                     string
 		mode                     string
 		rejectCache, rejectSys   bool
+		denyCache                bool
 		wantSysCache, wantMsgPos int // index of the cache point, -1 for none
 		wantCalls                int
 	}{
-		{"auto", "", false, false, 1, -1, 1},
-		{"system", "system", false, false, 1, -1, 1},
-		{"off", "OFF", false, false, -1, -1, 1},
-		{"rejected", "auto", true, false, -1, -1, 2},
-		{"system prompt in user message", "auto", false, true, -1, 1, 2},
+		{"auto", "", false, false, false, 1, -1, 1},
+		{"system", "system", false, false, false, 1, -1, 1},
+		{"off", "OFF", false, false, false, -1, -1, 1},
+		{"rejected", "auto", true, false, false, -1, -1, 2},
+		{"denied (403)", "auto", true, false, true, -1, -1, 2},
+		{"system prompt in user message", "auto", false, true, false, -1, 1, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls []map[string]any
-			c, err := New(ModelConfig{Provider: "bedrock", Model: "vendor.model-x", Region: "us-east-1", BaseURL: serve(tc.rejectCache, tc.rejectSys, &calls), MaxRetries: -1, PromptCache: tc.mode}, quiet)
+			c, err := New(ModelConfig{Provider: "bedrock", Model: "vendor.model-x", Region: "us-east-1", BaseURL: serve(tc.rejectCache, tc.rejectSys, &calls, tc.denyCache), MaxRetries: -1, PromptCache: tc.mode}, quiet)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -476,5 +486,23 @@ func TestBedrockPromptCache(t *testing.T) {
 	}
 	if _, err := New(ModelConfig{Provider: "bedrock", Model: "m", Region: "us-east-1", PromptCache: "always"}, quiet); err == nil || !strings.Contains(err.Error(), "prompt_cache") {
 		t.Errorf("unknown prompt_cache: err = %v", err)
+	}
+}
+
+func TestCacheRejected(t *testing.T) {
+	for _, tc := range []struct {
+		code, msg string
+		want      bool
+	}{
+		{"AccessDeniedException", "You invoked an unsupported model or your request did not allow prompt caching.", true},
+		{"AccessDeniedException", "You don't have access to the model with the specified model ID.", false},
+		{"ValidationException", "cachePoint is not supported for this model", true},
+		{"ValidationException", "This model doesn't support system messages.", false},
+		{"ThrottlingException", "prompt caching", false},
+	} {
+		err := wrapAWSErr(&smithy.GenericAPIError{Code: tc.code, Message: tc.msg})
+		if got := cacheRejected(err); got != tc.want {
+			t.Errorf("%s %q: got %v, want %v", tc.code, tc.msg, got, tc.want)
+		}
 	}
 }
