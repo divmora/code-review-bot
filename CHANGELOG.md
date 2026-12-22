@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.16.0](https://github.com/divmora/code-review-bot/compare/v0.15.0...v0.16.0) (2026-12-22)
+
+
+### Features
+
+* **labels:** preview label settings on a pull request ([#98](https://github.com/divmora/code-review-bot/issues/98)) ([f27f5b3](https://github.com/divmora/code-review-bot/commit/f27f5b35b9ca50ee23fabec0995d5cde777068ff))
+
 ## [0.15.0](https://github.com/divmora/code-review-bot/compare/v0.14.0...v0.15.0) (2026-12-22)
 
 
