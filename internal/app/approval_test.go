@@ -51,6 +51,7 @@ func TestApprovalDecide(t *testing.T) {
 		{"none approves anyway", Approval{}, reviewed(review.Result{Findings: []review.Finding{f(review.Critical, "")}}), verdictPass},
 		{"score below the minimum", Approval{Block: review.Major, MinScore: 75}, reviewed(review.Result{Scores: scores}), verdictBlock},
 		{"scores high enough", Approval{Block: review.Major, MinScore: 70}, reviewed(review.Result{Scores: scores}), verdictPass},
+		{"an old serious problem the scores leave out", Approval{MinSecurity: 10}, reviewed(review.Result{Scores: scores, Findings: []review.Finding{{Severity: review.Critical, Preexisting: true}}}), verdictBlock},
 		{"no scores to check", Approval{Block: review.Major, MinScore: 70}, reviewed(review.Result{}), verdictUnknown},
 		// Issue #70: no blocking finding, but a low security score.
 		{"security score below the minimum", Approval{Block: review.Major, MinSecurity: 95}, reviewed(review.Result{Scores: scores}), verdictBlock},

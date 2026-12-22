@@ -50,6 +50,11 @@ file changed in this pull request adds it: check <pr_evidence>, <changed_files> 
 confirming one. If the
 other file is not shown and its summary suggests it may add it, verdict "question".
 
+preexisting: true when the removed ("-") lines show that the same problem was there before, with the same effect, and the
+change only touched its lines in passing (moved, renamed, reformatted, or edited another part of them). False when the
+change adds the problem, makes it worse or easier to reach, copies it to a new place, or when the removed lines don't
+show it. A comment or message that calls something old is not proof.
+
 Then look for a clearly missed MAJOR or CRITICAL issue in the changed lines, especially in access rules, routing, roles
 and ownership: check every actor the rule must cover, including privileged or admin accounts and users acting on their
 own credentials. Add at most 3, only with concrete evidence from the code. Do not repeat existing findings.
@@ -70,11 +75,12 @@ var verifySchema = &llm.Schema{
 					"type":     "object",
 					"required": []string{"id", "verdict", "reason"},
 					"properties": map[string]any{
-						"id":         map[string]any{"type": "integer"},
-						"verdict":    map[string]any{"type": "string", "enum": []string{"confirmed", "false_positive", "speculative", "question"}},
-						"reason":     map[string]any{"type": "string"},
-						"confidence": map[string]any{"type": "number"},
-						"severity":   map[string]any{"type": "string", "enum": []string{"critical", "major", "minor", "nitpick"}},
+						"id":          map[string]any{"type": "integer"},
+						"verdict":     map[string]any{"type": "string", "enum": []string{"confirmed", "false_positive", "speculative", "question"}},
+						"reason":      map[string]any{"type": "string"},
+						"confidence":  map[string]any{"type": "number"},
+						"preexisting": map[string]any{"type": "boolean"},
+						"severity":    map[string]any{"type": "string", "enum": []string{"critical", "major", "minor", "nitpick"}},
 					},
 				},
 			},
@@ -90,6 +96,8 @@ type verifyOutput struct {
 		Reason     string    `json:"reason"`
 		Severity   string    `json:"severity"`
 		Confidence flexFloat `json:"confidence"`
+		// Preexisting is lenient: anything but true is false.
+		Preexisting any `json:"preexisting"`
 	} `json:"verdicts"`
 	Missed []struct {
 		Path       string    `json:"path"`
@@ -241,6 +249,7 @@ func (e *Engine) verify(ctx context.Context, res *Result, in Input, byPath map[s
 			v.Questions++
 		default:
 			v.Confirmed++
+			f.Preexisting = vd.Preexisting == true && replacesCode(byPath[f.Path], *f)
 		}
 	}
 	kept := findings[:0:0]

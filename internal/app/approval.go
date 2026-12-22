@@ -91,6 +91,15 @@ func (a Approval) Decide(res *review.Result) (verdict, reason string) {
 				return verdictBlock, fmt.Sprintf("%s score %d is below %d", n, v, a.MinScore)
 			}
 		}
+		// The scores leave out problems older than the change. A rule that
+		// goes by scores must still not approve over a serious one.
+		for _, list := range [][]review.Finding{res.Findings, res.Overflow, res.Repeated, res.Carried} {
+			for _, f := range list {
+				if f.Preexisting && f.Severity.AtLeast(review.Major) {
+					return verdictBlock, fmt.Sprintf("a %s problem from before this change is still open: %s", f.Severity, f.Title)
+				}
+			}
+		}
 		if v := res.Scores.Security; v < a.MinSecurity {
 			return verdictBlock, fmt.Sprintf("Security score %d is below %d", v, a.MinSecurity)
 		}

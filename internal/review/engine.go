@@ -80,6 +80,10 @@ type Finding struct {
 	// Empty when verification did not run or did not judge it.
 	Verdict       string `json:"verdict,omitempty"`
 	VerdictReason string `json:"verdict_reason,omitempty"`
+	// Preexisting: the problem was there before the change, which only
+	// edited its lines in passing. It is still posted and still blocks an
+	// approval, but doesn't lower the scores.
+	Preexisting bool `json:"preexisting,omitempty"`
 	// URL links to the inline comment posted for this finding (empty when
 	// not posted, or when the code host did not say where it is).
 	URL string `json:"url,omitempty"`
@@ -1294,10 +1298,10 @@ func (e *Engine) walkthrough(ctx context.Context, res *Result, in Input, files [
 		if f.Kind == KindQuestion {
 			kind = "question"
 		}
-		fmt.Fprintf(&b, "- [%s/%s] %s:%d %s\n", f.Severity, kind, f.Path, f.EndLine, f.Title)
+		fmt.Fprintf(&b, "- [%s/%s] %s:%d %s%s\n", f.Severity, kind, f.Path, f.EndLine, f.Title, preexistingNote(f))
 	}
 	for _, f := range res.Carried {
-		fmt.Fprintf(&b, "- [%s/%s] %s:%d %s (from an earlier review, not fixed: its code is unchanged)\n", f.Severity, f.Category, f.Path, f.EndLine, f.Title)
+		fmt.Fprintf(&b, "- [%s/%s] %s:%d %s (from an earlier review, not fixed: its code is unchanged)%s\n", f.Severity, f.Category, f.Path, f.EndLine, f.Title, preexistingNote(f))
 	}
 	b.WriteString("</findings>\n")
 	if s := strings.TrimSpace(in.Repo.HighLevelSummaryInstructions); s != "" {

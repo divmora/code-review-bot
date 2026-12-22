@@ -225,6 +225,8 @@ With `--post --score-labels` the scores are also set as labels on the PR/MR, rep
 
 Colours follow the score: green 80+, orange 50–79, red below 50.
 
+**Old problems don't lower the scores.** When a change only edits the lines of a problem in passing (renames a variable in an old raw query, say) and the removed lines show it was there before, the verifier marks the finding `preexisting`. It is still posted, with a note, and still blocks an approval like any other finding, but the caps and floors ignore it.
+
 **Scores are anchored to the previous review** (`review.anchor_scores`, on by default), so they don't swing between runs when nothing material changed. Each review keeps the last scores, the commit they were given at and the findings then open, in its summary comment. The next review shows them to the model, which keeps each score unless the update changes it and says why when it does. Then, in code:
 - a change of less than 5 points keeps the previous score;
 - a score drops only when its dimension has an open finding;

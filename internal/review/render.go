@@ -36,6 +36,9 @@ func CommentBody(f Finding, platform string) string {
 	if f.Body != "" {
 		b.WriteString(f.Body + "\n\n")
 	}
+	if f.Preexisting {
+		b.WriteString("_This was there before this change, so it doesn't lower the scores._\n\n")
+	}
 	if f.Suggestion != "" {
 		b.WriteString(vcs.SuggestionFence(platform, f.StartLine, f.EndLine) + "\n")
 		b.WriteString(f.Suggestion + "\n```\n\n")
