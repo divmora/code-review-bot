@@ -179,6 +179,9 @@ type Result struct {
 	// CrossFile reports the related code from other files the review used
 	// (issue #69; nil when off).
 	CrossFile *CrossFileStats `json:"cross_file,omitempty"`
+	// Upgrades are the libraries the change raises to a new major version,
+	// and what still uses the functions that removes.
+	Upgrades []UpgradeCheck `json:"upgrades,omitempty"`
 	// Verification reports the second-pass check of the findings.
 	Verification *Verification `json:"verification,omitempty"`
 	// CrossChecked counts findings that said something was missing
@@ -394,6 +397,9 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 		res.CrossFile = xf.stats
 	}
 	notes := removalNotes(whole, shortened, xf)
+	for p, n := range e.checkUpgrades(ctx, in, res, files) {
+		notes[p] += n
+	}
 	units := e.buildUnits(in, files, contents, notes)
 	batches := pack(units, e.Limits.BatchTokens, linkGroups(files))
 	log.Info("reviewing", "files", len(files), "batches", len(batches), "model", e.LLM.Name())

@@ -504,7 +504,7 @@ func (r *Runner) Review(ctx context.Context, c vcs.Client, ref vcs.Ref, opts Opt
 	bot := r.botName(ctx, c, ref.Host)
 	summaryPH, titlePH := placeholders(rc, bot)
 	body := review.SummaryMarkdown(res, review.SummaryOptions{BotName: bot, Rejected: out.Rejected, Posted: out.Posted, Commands: r.Cfg.Review.Commands, TitlePlaceholder: titlePH,
-		Ended: endedNote(out.EndedDuringReview, opts.Approval != nil)})
+		Ended: endedNote(out.EndedDuringReview, opts.Approval != nil), NotApproved: notApproved(opts.Approval, res, out.EndedDuringReview != "" || ended(pr))})
 	if err := c.UpsertSummary(ctx, pr, state, body); err != nil {
 		return out, fmt.Errorf("post summary: %w", err)
 	}
@@ -621,6 +621,21 @@ func endedNote(state string, approval bool) string {
 		note += " The bot doesn't approve a " + state + " pull request."
 	}
 	return note
+}
+
+// notApproved is the summary's reason why the review doesn't approve ("" when
+// it does, approvals are off, or the PR is merged or closed). The summary is
+// posted before the approval, so this is the rule's verdict: an approval the
+// code host then refuses is only in the logs and the JSON output.
+func notApproved(a *Approval, res *review.Result, ended bool) string {
+	if a == nil || ended {
+		return ""
+	}
+	verdict, reason := a.Decide(res)
+	if verdict == verdictPass {
+		return ""
+	}
+	return reason
 }
 
 // staleReason says why a review of an outdated head was not acted on.

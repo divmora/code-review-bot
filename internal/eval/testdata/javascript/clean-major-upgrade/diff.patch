@@ -1,0 +1,26 @@
+diff --git a/web/package.json b/web/package.json
+index f5af97e..ec3ea81 100644
+--- a/web/package.json
++++ b/web/package.json
+@@ -4,7 +4,7 @@
+   "version": "4.2.0",
+   "dependencies": {
+     "chosen-js": "^1.8.7",
+-    "jquery": "^2.1.4",
++    "jquery": "^3.7.1",
+     "lodash": "^4.17.21"
+   }
+ }
+diff --git a/web/public/pages/report.html b/web/public/pages/report.html
+index 2e2a939..489b97c 100644
+--- a/web/public/pages/report.html
++++ b/web/public/pages/report.html
+@@ -2,7 +2,7 @@
+ <html>
+ <body>
+ <div id="report"><div class="grid" hidden></div></div>
+-<script src="https://ajax.googleapis.com/ajax/libs/jquery/2.1.4/jquery.min.js"></script>
++<script src="https://ajax.googleapis.com/ajax/libs/jquery/3.7.1/jquery.min.js"></script>
+ <script src="/js/grid.js"></script>
+ </body>
+ </html>

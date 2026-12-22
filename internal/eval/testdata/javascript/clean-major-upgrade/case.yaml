@@ -1,0 +1,6 @@
+title: "Upgrade jQuery to 3.7.1"
+description: |
+  Moves the report page and the package to the current jQuery. The page's code uses nothing that jQuery 3 removed.
+language: javascript
+# Clean: size() in web/public/js/grid.js is the page's own object, not jQuery's
+# removed .size().
