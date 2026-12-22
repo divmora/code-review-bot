@@ -541,7 +541,7 @@ lines elsewhere in the repository still have them (found by name; the code is un
   verifying a finding too: one that rests on such a use is a false positive.
 - When some are real, report ONE finding for the library, kind "issue", category bug, on the line of this file that raises
   the version. Name each function, where it is used (path:line) and what to use instead. List every place, those given
-  without their code too (say that they were matched by name only), so that nobody fixes only some of them. This is a changed contract, not a
+  without their code too, as "found by name only, please check" (the reader does not know what you were shown), so that nobody fixes only some of them. This is a changed contract, not a
   speculative problem, and the uses being outside the diff is no reason to leave it out or to call it a false positive.
 - Severity major when the uses fail once this is merged. When the pull request also loads a compatibility layer that
   brings them back (jQuery Migrate, @vue/compat), severity minor: they work only for as long as it stays, so say which to
