@@ -15,11 +15,11 @@ import (
 func TestUnreviewedReason(t *testing.T) {
 	var skipped []review.SkippedFile
 	for _, p := range []string{"a.go", "b.go", "c.go", "d.go", "e.go", "f.go", "g.go"} {
-		skipped = append(skipped, review.SkippedFile{Path: p, Reason: "deleted"})
+		skipped = append(skipped, review.SkippedFile{Path: p, Reason: review.SkipDeletionTooLarge})
 	}
 	skipped = append(skipped, review.SkippedFile{Path: "keep.lock", Reason: review.SkipPathFilters})
 	_, reason := Approval{Block: review.Major}.Decide(&review.Result{Reviewed: []string{"x.go"}, Skipped: skipped})
-	if !strings.HasPrefix(reason, "7 changed file(s) weren't reviewed: a.go (deleted), b.go (deleted)") || !strings.Contains(reason, "and 2 more") ||
+	if !strings.HasPrefix(reason, "7 changed file(s) weren't reviewed: a.go (deletion too large to review in full), b.go (") || !strings.Contains(reason, "and 2 more") ||
 		strings.Contains(reason, "keep.lock") || !strings.Contains(reason, "path_filters") {
 		t.Errorf("reason: %q", reason)
 	}
@@ -62,14 +62,17 @@ func TestApprovalDecide(t *testing.T) {
 		{"too large", Approval{Block: review.Major}, reviewed(review.Result{TooLarge: true}), verdictUnknown},
 		{"nothing reviewed", Approval{Block: review.Major}, &review.Result{}, verdictUnknown},
 		// Issue #20: a change can hide in a file the review skips.
-		{"a deleted file wasn't reviewed", Approval{Block: review.Major}, reviewed(review.Result{Skipped: []review.SkippedFile{{Path: "auth/check.go", Reason: "deleted"}}}), verdictUnknown},
-		{"deletion-only file", Approval{}, reviewed(review.Result{Skipped: []review.SkippedFile{{Path: "a.go", Reason: "only deletions"}}}), verdictUnknown},
+		{"a deletion too large to judge", Approval{Block: review.Major}, reviewed(review.Result{Skipped: []review.SkippedFile{{Path: "auth/check.go", Reason: review.SkipDeletionTooLarge}}}), verdictUnknown},
+		{"only a deletion too large to judge", Approval{}, &review.Result{Skipped: []review.SkippedFile{{Path: "a.go", Reason: review.SkipDeletionTooLarge}}}, verdictUnknown},
+		{"a finding in a deletion too large to judge", Approval{Block: review.Major}, &review.Result{Findings: []review.Finding{f(review.Major, "")}, Skipped: []review.SkippedFile{{Path: "a.go", Reason: review.SkipDeletionTooLarge}}}, verdictBlock},
+		{"deleted content not shown", Approval{}, reviewed(review.Result{Skipped: []review.SkippedFile{{Path: "a.go", Reason: review.SkipDeletedNoContent}}}), verdictUnknown},
+		{"too many deletions", Approval{}, reviewed(review.Result{Skipped: []review.SkippedFile{{Path: "a.go", Reason: review.SkipTooManyDeletions}}}), verdictUnknown},
 		{"generated header", Approval{Block: review.Major}, reviewed(review.Result{Skipped: []review.SkippedFile{{Path: "a.go", Reason: "generated file"}}}), verdictUnknown},
 		{"too large for the API", Approval{Block: review.Major}, reviewed(review.Result{Skipped: []review.SkippedFile{{Path: "a.go", Reason: "diff too large for the code host API"}}}), verdictUnknown},
 		{"ignored by default", Approval{Block: review.Major}, reviewed(review.Result{Skipped: []review.SkippedFile{{Path: "x_generated.go", Reason: "ignored by default (lockfile, generated, vendored or asset)"}}}), verdictUnknown},
 		{"excluded by the base branch's path_filters", Approval{Block: review.Major}, reviewed(review.Result{Skipped: []review.SkippedFile{{Path: "yarn.lock", Reason: review.SkipPathFilters}}}), verdictPass},
 		{"a pure rename", Approval{Block: review.Major}, reviewed(review.Result{Skipped: []review.SkippedFile{{Path: "b.go", Reason: review.SkipNoTextChanges}}}), verdictPass},
-		{"a blocker beats unreviewed files", Approval{Block: review.Major}, reviewed(review.Result{Findings: []review.Finding{f(review.Major, "")}, Skipped: []review.SkippedFile{{Path: "a.go", Reason: "deleted"}}}), verdictBlock},
+		{"a blocker beats unreviewed files", Approval{Block: review.Major}, reviewed(review.Result{Findings: []review.Finding{f(review.Major, "")}, Skipped: []review.SkippedFile{{Path: "a.go", Reason: review.SkipDeletionTooLarge}}}), verdictBlock},
 	} {
 		if got, reason := c.a.Decide(c.res); got != c.want || reason == "" {
 			t.Errorf("%s: %s (%q), want %s", c.name, got, reason, c.want)

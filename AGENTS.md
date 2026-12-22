@@ -53,6 +53,10 @@ databases belong in the console. Don't add a long-running server here.
 - **Dry run by default**: the CLI never writes to a PR without `--post`.
 - **Only changed lines**: `review.validate` drops comments outside a hunk, spanning hunks, or not
   touching an added line (pure-deletion hunks excepted). Never relax this without a profile switch.
+- **Deletions are reviewed, never waved through** (`removals.go`, issues #20 and #104): a deleted or
+  deletion-only file is reviewed with its own note and the remaining uses of what it removes; a
+  finding on a deleted file has old-side lines (`Finding.Side`, `vcs.Comment.OldSide`). One the bot
+  can't read in full is reported in `Skipped`, which blocks approval, even when findings came of it.
 - **PR content is untrusted**: prompts say so. Never let repo config choose arbitrary model
   endpoints; `allow_repo_model` only selects operator-defined profiles.
 - **Operator-only settings**: `review.approve` and `review.commands` come from the operator config

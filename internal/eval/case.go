@@ -168,8 +168,28 @@ func loadCase(fsys fs.FS, dir string) (*Case, error) {
 	return c, nil
 }
 
+// issueLines are the lines a finding on f can have: the ones the diff adds
+// or, in a file it only removes lines from, the old lines of a deleted file
+// or the lines shown around the removal.
+func issueLines(f *diff.File) map[int]bool {
+	if f.AddedCount() > 0 {
+		return f.AddedLines()
+	}
+	out := map[int]bool{}
+	for _, h := range f.Hunks {
+		for _, l := range h.Lines {
+			if f.RemovedOnly() {
+				out[l.OldNo] = true
+			} else if l.NewNo > 0 {
+				out[l.NewNo] = true
+			}
+		}
+	}
+	return out
+}
+
 // check validates the case: titles, unique ids, and every issue anchored
-// on lines the diff adds, since the engine only keeps findings there.
+// on lines the engine can keep findings on (see issueLines).
 func (c *Case) check() error {
 	if strings.TrimSpace(c.Title) == "" {
 		return errors.New("case.yaml: title is required")
@@ -196,10 +216,10 @@ func (c *Case) check() error {
 			if is.StartLine <= 0 || (is.EndLine != 0 && is.EndLine < is.StartLine) {
 				return fmt.Errorf("issue %s: bad line range %d-%d", is.ID, is.StartLine, is.EndLine)
 			}
-			added := f.AddedLines()
+			lines := issueLines(f)
 			touches := false
 			for l := is.StartLine; l <= is.end(); l++ {
-				touches = touches || added[l]
+				touches = touches || lines[l]
 			}
 			if !touches {
 				return fmt.Errorf("issue %s: lines %d-%d of %s are not added by the diff", is.ID, is.StartLine, is.end(), is.Path)

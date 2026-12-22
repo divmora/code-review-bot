@@ -1,0 +1,12 @@
+diff --git a/src/legacyBanner.ts b/src/legacyBanner.ts
+deleted file mode 100644
+--- a/src/legacyBanner.ts
++++ /dev/null
+@@ -1,7 +0,0 @@
+-/** Text of the 2023 migration banner. */
+-export function legacyBannerText(daysLeft: number): string {
+-  if (daysLeft <= 0) {
+-    return "The old dashboard is closed.";
+-  }
+-  return `The old dashboard closes in ${daysLeft} days.`;
+-}

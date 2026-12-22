@@ -1,0 +1,14 @@
+diff --git a/internal/api/invoices.go b/internal/api/invoices.go
+--- a/internal/api/invoices.go
++++ b/internal/api/invoices.go
+@@ -19,10 +19,6 @@ func (h *Invoices) Get(w http.ResponseWriter, r *http.Request) {
+ 		http.Error(w, "not found", http.StatusNotFound)
+ 		return
+ 	}
+-	if inv.CustomerID != CustomerID(r.Context()) {
+-		http.Error(w, "not found", http.StatusNotFound)
+-		return
+-	}
+ 	w.Header().Set("Content-Type", "application/json")
+ 	_ = json.NewEncoder(w).Encode(inv)
+ }

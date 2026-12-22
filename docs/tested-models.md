@@ -78,6 +78,7 @@ expect:                                # bugs a good review must report; empty =
   - id: rounding-before-tax            # unique within the case
     path: src/billing/round.go         # as in the diff (new path)
     start_line: 42                     # new-side lines, at least one of them added by the diff
+                                       # (old-side lines for a file the diff deletes)
     end_line: 44                       # optional
     categories: [bug, reliability]     # optional: allowed finding categories (any if empty)
     note: Rounds before applying tax, so totals drift by a cent.
@@ -90,7 +91,8 @@ acceptable:                            # optional: real but minor points; neithe
 Categories are the engine's: `bug`, `security`, `performance`, `reliability`,
 `maintainability`, `style`, `docs`, `tests`. The loader rejects unknown keys, issues on files
 that are not in the diff and issues on lines the diff does not add (the bot only comments on
-added lines).
+added lines). In a file the diff only removes lines from, an issue can be on any line the diff
+shows; in a deleted file, give the old line numbers.
 
 Use cases you can share with the model provider: the diff and files are sent to the model just
 like in a review.

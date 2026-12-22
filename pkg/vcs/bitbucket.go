@@ -309,9 +309,13 @@ func (b *BitbucketClient) PostInline(ctx context.Context, pr *PR, _ string, comm
 			// Feedback needs it to tell whether the lines changed later.
 			text = strings.TrimRight(text, "\n") + "\n\n" + CommitTag(pr.HeadSHA)
 		}
+		side := "to"
+		if c.OldSide {
+			side = "from"
+		}
 		body := map[string]any{
 			"content": b.bbContent(pr.Ref, text),
-			"inline":  map[string]any{"path": c.Path, "to": c.Line},
+			"inline":  map[string]any{"path": c.Path, side: c.Line},
 		}
 		var posted struct {
 			Links struct {

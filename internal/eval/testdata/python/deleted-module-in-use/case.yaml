@@ -1,0 +1,13 @@
+title: "Remove unused rounding helpers"
+description: |
+  Nothing uses shop/rounding.py any more.
+language: python
+# Needs cross-file context: shop/checkout.py, which the diff doesn't touch,
+# still imports the deleted module (issue #104). Lines are the old file's.
+expect:
+  - id: still-imported
+    path: shop/rounding.py
+    start_line: 1
+    end_line: 7
+    categories: [bug, reliability]
+    note: "shop/checkout.py imports round_cents from the deleted module, so importing checkout fails."

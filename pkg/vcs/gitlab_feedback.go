@@ -1,6 +1,7 @@
 package vcs
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"strconv"
@@ -26,6 +27,7 @@ func (g *GitLabClient) Feedback(ctx context.Context, pr *PR) ([]Feedback, error)
 		Position   *struct {
 			NewPath   string `json:"new_path"`
 			NewLine   int    `json:"new_line"`
+			OldLine   int    `json:"old_line"` // alone on a removed line
 			HeadSHA   string `json:"head_sha"`
 			LineRange *struct {
 				Start struct {
@@ -53,11 +55,12 @@ func (g *GitLabClient) Feedback(ctx context.Context, pr *PR) ([]Feedback, error)
 				continue
 			}
 			p := first.Position
-			pc, ok := parsePosted(p.NewPath, p.NewLine, first.Body)
+			line := cmp.Or(p.NewLine, p.OldLine)
+			pc, ok := parsePosted(p.NewPath, line, first.Body)
 			if !ok {
 				continue
 			}
-			fb := Feedback{Fingerprint: pc.Fingerprint, Path: p.NewPath, Line: p.NewLine, Commit: p.HeadSHA, Question: pc.Question,
+			fb := Feedback{Fingerprint: pc.Fingerprint, Path: p.NewPath, Line: line, Commit: p.HeadSHA, Question: pc.Question,
 				Resolved: first.Resolved, ResolvedKnown: first.Resolvable, ReactionsKnown: true}
 			if p.LineRange != nil && p.LineRange.Start.NewLine > 0 && p.LineRange.Start.NewLine < p.NewLine {
 				fb.StartLine = p.LineRange.Start.NewLine

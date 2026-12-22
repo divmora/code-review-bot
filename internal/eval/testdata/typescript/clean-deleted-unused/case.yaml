@@ -1,0 +1,4 @@
+title: "Remove the old dashboard banner"
+description: |
+  The old dashboard closed in 2023 and nothing shows the banner any more.
+language: typescript

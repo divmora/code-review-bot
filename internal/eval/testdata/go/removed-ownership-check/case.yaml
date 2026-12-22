@@ -1,0 +1,12 @@
+title: "Simplify the invoice handler"
+description: |
+  Removes a redundant branch from the invoice handler.
+language: go
+# Deletion only: the diff adds no line (issue #104).
+expect:
+  - id: ownership-check-removed
+    path: internal/api/invoices.go
+    start_line: 19
+    end_line: 24
+    categories: [security, bug]
+    note: "Any signed-in customer can now read any other customer's invoice by its id."

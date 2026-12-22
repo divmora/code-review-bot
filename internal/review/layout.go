@@ -103,6 +103,12 @@ func (sh *sharedLayout) batchFor(f Finding) int {
 				fallback = i
 			}
 			for _, h := range u.hunks {
+				if f.Side == SideOld {
+					if f.EndLine >= h.OldStart && f.EndLine < h.OldStart+max(h.OldLines, 1) {
+						return i
+					}
+					continue
+				}
 				if f.EndLine >= h.NewStart && f.EndLine < h.NewStart+max(h.NewLines, 1) {
 					return i
 				}
