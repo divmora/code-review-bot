@@ -35,6 +35,7 @@ Usage:
   codereview review [PR_URL] [flags]   Review a pull/merge request (or local changes with --local)
   codereview ask PR_URL "question"     Ask a question about a pull/merge request
   codereview labels ISSUE_URL [flags]  Pick the project's own labels for an issue (GitLab, GitHub)
+  codereview labels PR_URL [flags]     Try the label settings on a reviewed PR/MR; writes nothing
   codereview models [flags]            Show providers, model profiles and the active model chain
   codereview ping [flags]              Send a tiny request to check model credentials
   codereview config validate [flags]   Check the config (and $CODEREVIEW_OVERRIDES) without calling a model
@@ -417,23 +418,24 @@ func cmdAsk(ctx context.Context, args []string) error {
 }
 
 // cmdLabels picks the project's own labels for one issue (issue #88), with
-// the same labels settings and rules as a pull request's labels.
+// the same labels settings and rules as a pull request's labels. For a
+// pull request it only shows what those settings would pick now.
 func cmdLabels(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("labels", flag.ExitOnError)
 	var c common
 	c.register(fs)
-	post := fs.Bool("post", false, "write one comment on the issue listing the labels (edited in place on a re-run) and, in apply mode, set them (default: print only)")
+	post := fs.Bool("post", false, "issues only: write one comment on the issue listing the labels (edited in place on a re-run) and, in apply mode, set them (default: print only)")
 	labels := fs.String("labels", "", "suggest or apply; default the repository config's labels.mode (off: nothing is picked)")
 	format := fs.String("format", "text", "output: text or json")
 	output := fs.String("output", "", "write the report to a file instead of stdout")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintf(fs.Output(), "Usage: codereview labels ISSUE_URL [flags]\n\nPicks labels for a GitLab or GitHub issue from the project's labels that labels.allow matches.\n\n")
+		_, _ = fmt.Fprintf(fs.Output(), "Usage: codereview labels ISSUE_URL|PR_URL [flags]\n\nPicks labels for a GitLab or GitHub issue from the project's labels that labels.allow matches.\nFor a pull/merge request it shows what the label settings would pick, from its last review, and never writes anything.\n\n")
 		fs.PrintDefaults()
 	}
 	_ = fs.Parse(reorder(args))
 	if fs.NArg() != 1 {
 		fs.Usage()
-		return errors.New("usage: codereview labels ISSUE_URL [--post]")
+		return errors.New("usage: codereview labels ISSUE_URL|PR_URL [--post]")
 	}
 	if *format != "text" && *format != "json" {
 		return fmt.Errorf("unknown --format %q: want text or json", *format)
@@ -443,8 +445,16 @@ func cmdLabels(ctx context.Context, args []string) error {
 		return err
 	}
 	ref, err := vcs.ParseIssueURL(fs.Arg(0))
+	preview := false
 	if err != nil {
-		return err
+		pr, prErr := vcs.ParseURL(fs.Arg(0))
+		if prErr != nil {
+			return err
+		}
+		ref, preview = pr, true
+	}
+	if preview && *post {
+		return errors.New("--post is for issues: a pull request's labels are set by \"codereview review --post\"")
 	}
 	ov, err := overridesFromEnv(cfg)
 	if err != nil {
@@ -469,6 +479,15 @@ func cmdLabels(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	if preview {
+		out, err := runner.PreviewLabels(ctx, client, ref, ov)
+		if err != nil {
+			return err
+		}
+		return writeReport(*output, labelsReport(labelsRun{
+			url: out.PR.URL, name: ref.String(), preview: true, labels: out.Labels, usage: out.LabelsUsage,
+			model: out.Model, skipReason: out.SkipReason, errors: out.Errors}, *format))
+	}
 	out, err := runner.LabelIssue(ctx, client, ref, *post, ov)
 	if err != nil {
 		return err
@@ -479,35 +498,59 @@ func cmdLabels(ctx context.Context, args []string) error {
 	if *post && out.Posted {
 		logger.Info("published issue labels", "issue", ref.String())
 	}
-	return writeReport(*output, issueLabelsReport(out, *format))
+	return writeReport(*output, labelsReport(labelsRun{
+		url: out.Issue.URL, name: out.Issue.String(), labels: out.Labels, usage: out.LabelsUsage, model: out.Model,
+		skipReason: out.SkipReason, covered: out.Covered, posted: out.Posted, errors: out.Errors}, *format))
 }
 
-// issueLabelsReport is the labels command's output.
-func issueLabelsReport(out *app.IssueLabelOutcome, format string) string {
+// labelsRun is what the labels command did for an issue, or would do for
+// a pull request (preview).
+type labelsRun struct {
+	url, name  string
+	preview    bool
+	labels     *review.LabelResult
+	usage      llm.Usage
+	model      string
+	skipReason string
+	covered    bool
+	posted     bool
+	errors     []string
+}
+
+// labelsReport is the labels command's output.
+func labelsReport(out labelsRun, format string) string {
 	if format == "json" {
 		m := map[string]any{
-			"issue_url": out.Issue.URL, "labels": out.Labels, "labels_usage": out.LabelsUsage,
-			"usage": out.LabelsUsage, "model": out.Model, "posted": out.Posted,
+			"labels": out.labels, "labels_usage": out.usage,
+			"usage": out.usage, "model": out.model, "posted": out.posted,
 		}
-		if out.SkipReason != "" {
-			m["skipped"], m["skip_reason"] = true, out.SkipReason
+		if out.preview {
+			m["pr_url"], m["preview"] = out.url, true
+		} else {
+			m["issue_url"] = out.url
 		}
-		if out.Covered {
+		if out.skipReason != "" {
+			m["skipped"], m["skip_reason"] = true, out.skipReason
+		}
+		if out.covered {
 			m["covered"] = true
 		}
-		if len(out.Errors) > 0 {
-			m["errors"] = out.Errors
+		if len(out.errors) > 0 {
+			m["errors"] = out.errors
 		}
 		b, _ := json.MarshalIndent(m, "", "  ")
 		return string(b) + "\n"
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s\n", firstNonEmptyStr(out.Issue.URL, out.Issue.String()))
-	if out.SkipReason != "" {
-		b.WriteString("Not labelled: " + out.SkipReason + " (use --labels suggest or set labels.mode)\n")
+	fmt.Fprintf(&b, "%s\n", firstNonEmptyStr(out.url, out.name))
+	if out.preview {
+		b.WriteString("Preview: nothing is written.\n")
+	}
+	if out.skipReason != "" {
+		b.WriteString("Not labelled: " + out.skipReason + " (use --labels suggest or set labels.mode)\n")
 		return b.String()
 	}
-	lr := out.Labels
+	lr := out.labels
 	if lr == nil {
 		return b.String()
 	}
@@ -538,7 +581,7 @@ func issueLabelsReport(out *app.IssueLabelOutcome, format string) string {
 			b.WriteString("  " + s.Reason + "\n")
 		}
 	}
-	for _, e := range out.Errors {
+	for _, e := range out.errors {
 		b.WriteString("Error: " + e + "\n")
 	}
 	return b.String()
