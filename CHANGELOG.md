@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.17.0](https://github.com/divmora/code-review-bot/compare/v0.16.2...v0.17.0) (2026-12-22)
+
+
+### Features
+
+* **review:** review deleted files and deletion-only changes ([#106](https://github.com/divmora/code-review-bot/issues/106)) ([55c7d5d](https://github.com/divmora/code-review-bot/commit/55c7d5d8b876fdc8618e040879c50d73fc506d0f)), refs [#104](https://github.com/divmora/code-review-bot/issues/104)
+
+
+### Bug Fixes
+
+* **approval:** keep blocking on findings left open by an unrelated push ([#107](https://github.com/divmora/code-review-bot/issues/107)) ([4961f5e](https://github.com/divmora/code-review-bot/commit/4961f5e352fbcfc1fd79020f6d9f1beeca173c34))
+
 ## [0.16.2](https://github.com/divmora/code-review-bot/compare/v0.16.1...v0.16.2) (2026-12-22)
 
 
