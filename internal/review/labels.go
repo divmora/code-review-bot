@@ -319,6 +319,26 @@ func (e *Engine) labels(ctx context.Context, res *Result, in Input) {
 	}
 }
 
+// LabelsOnly picks labels without reviewing again (a preview): from the
+// file summaries and open findings the last review stored. The review's
+// overall summary isn't stored, so the picks can differ a little from the
+// next review's. warning: the second question about a broken
+// labels.require rule failed.
+func (e *Engine) LabelsOnly(ctx context.Context, pr *vcs.PR, rc config.RepoConfig, li *LabelInput, summaries map[string]string, open []PrevFinding) (lr *LabelResult, usage llm.Usage, warning, err error) {
+	lr = &LabelResult{Mode: rc.Labels.Mode, Suggested: []LabelPick{}}
+	cands := labelCandidates(rc.Labels, li.Available)
+	if len(cands) == 0 {
+		lr.Skipped = append(lr.Skipped, LabelSkip{Reason: "no project label matches the allowed patterns"})
+		return lr, usage, nil, nil
+	}
+	res := &Result{FileSummaries: summaries}
+	for _, f := range open {
+		res.Findings = append(res.Findings, Finding{Path: f.Path, EndLine: f.End, Severity: f.Severity, Title: f.Title})
+	}
+	usage, warning, err = e.askLabels(ctx, labelSystem, labelPrompt(res, Input{PR: pr, Repo: rc, Labels: li}, cands), cands, li, rc.Labels, lr)
+	return lr, usage, warning, err
+}
+
 // LabelChanges is what apply mode sets: the picked labels the PR lacks,
 // and the bot's own earlier labels that no longer fit (never a person's).
 func LabelChanges(lr *LabelResult, li *LabelInput) (add, remove []string) {
