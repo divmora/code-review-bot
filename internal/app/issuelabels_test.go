@@ -347,7 +347,7 @@ func TestCheckLabels(t *testing.T) {
 	srv := httptest.NewServer(h.handler(t))
 	defer srv.Close()
 	r := newRunner(t, srv.URL+"/llm")
-	r.Cfg.GitHub.APIURL, r.Cfg.GitHub.Host = srv.URL, "github.com"
+	r.Cfg.GitHub.APIURL, r.Cfg.GitHub.Host, r.Cfg.GitHub.Token = srv.URL, "github.com", "t"
 	w, cfgErr, err := r.CheckLabels(context.Background(), "https://github.com/o/r/issues/42", nil)
 	if err != nil || cfgErr != nil || len(w) != 2 || !strings.Contains(w[0], "removes every") || !strings.Contains(w[1], "matches no project label") {
 		t.Errorf("warnings %q, %v %v", w, cfgErr, err)
