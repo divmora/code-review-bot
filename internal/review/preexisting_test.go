@@ -2,6 +2,7 @@ package review
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -10,16 +11,36 @@ import (
 	"github.com/divmora/code-review-bot/pkg/vcs"
 )
 
-func TestReplacesCode(t *testing.T) {
-	f := mod(t, "a.php", "@@ -1,3 +1,5 @@\n x\n-old($a);\n+old($b);\n y\n+added();\n+more();")
-	for line, want := range map[int]bool{2: true, 4: false, 5: false} {
-		if got := replacesCode(&f, Finding{EndLine: line}); got != want {
-			t.Errorf("line %d: %v", line, got)
+func TestEarlierCode(t *testing.T) {
+	f := mod(t, "a.php", "@@ -1,3 +1,5 @@\n x\n-old($a);\n+old($b);\n y\n+added($one, $two);\n+more();")
+	gone := mod(t, "old/config.php", "@@ -7 +6,0 @@\n-    'key' => env('APP_KEY', 'made-up-default'),")
+	moved := mod(t, "config/keys.php", "@@ -0,0 +1,3 @@\n+return [\n+  'key' => env('ENC_KEY', 'made-up-default'),\n+];")
+	moved.Status = diff.Added
+	files := map[string]*diff.File{f.Path: &f, gone.Path: &gone, moved.Path: &moved}
+	for _, tc := range []struct {
+		path string
+		line int
+		want string
+	}{
+		{"a.php", 2, "a.php:2"},
+		{"a.php", 4, ""},
+		{"config/keys.php", 2, "old/config.php:7"},
+		{"config/keys.php", 3, ""},
+		{"none.php", 1, ""},
+	} {
+		var got []string
+		for _, l := range earlierCode(files, Finding{Path: tc.path, EndLine: tc.line}) {
+			got = append(got, fmt.Sprintf("%s:%d", l.path, l.OldNo))
+		}
+		if strings.Join(got, ",") != tc.want {
+			t.Errorf("%s:%d: got %v, want %q", tc.path, tc.line, got, tc.want)
 		}
 	}
-	f.Status = diff.Added
-	if replacesCode(&f, Finding{EndLine: 2}) || replacesCode(nil, Finding{}) {
-		t.Error("nothing in a new file was there before")
+	if c := candidate(1, Finding{Path: "a.php", EndLine: 2, Title: "t"}, files); !strings.Contains(c, "<earlier_code>\n   a.php:2 - | old($a);\n") {
+		t.Errorf("candidate: %s", c)
+	}
+	if c := candidate(1, Finding{Path: "a.php", EndLine: 4}, files); strings.Contains(c, "earlier_code") {
+		t.Errorf("candidate without earlier code: %s", c)
 	}
 }
 

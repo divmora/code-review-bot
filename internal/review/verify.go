@@ -3,7 +3,6 @@ package review
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"strings"
 
 	"github.com/divmora/code-review-bot/internal/llm"
@@ -50,10 +49,11 @@ file changed in this pull request adds it: check <pr_evidence>, <changed_files> 
 confirming one. If the
 other file is not shown and its summary suggests it may add it, verdict "question".
 
-preexisting: true when the removed ("-") lines show that the same problem was there before, with the same effect, and the
-change only touched its lines in passing (moved, renamed, reformatted, or edited another part of them). False when the
-change adds the problem, makes it worse or easier to reach, copies it to a new place, or when the removed lines don't
-show it. A comment or message that calls something old is not proof.
+preexisting: answer it for every finding. Some come with an <earlier_code> block: lines this pull request removes, here or
+in another file, that the finding's lines replace. True when those lines had the same problem with the same effect, so
+that the change only touched it in passing (moved, renamed, reformatted, or edited another part of the lines). This says
+nothing against the finding: an old problem is still "confirmed". False when the change adds the problem, makes it worse
+or easier to reach, copies it to a new place, when the earlier code doesn't show it, or without <earlier_code>. A comment or message that calls something old is not proof.
 
 Then look for a clearly missed MAJOR or CRITICAL issue in the changed lines, especially in access rules, routing, roles
 and ownership: check every actor the rule must cover, including privileged or admin accounts and users acting on their
@@ -73,7 +73,7 @@ var verifySchema = &llm.Schema{
 				"type": "array",
 				"items": map[string]any{
 					"type":     "object",
-					"required": []string{"id", "verdict", "reason"},
+					"required": []string{"id", "verdict", "reason", "preexisting"},
 					"properties": map[string]any{
 						"id":          map[string]any{"type": "integer"},
 						"verdict":     map[string]any{"type": "string", "enum": []string{"confirmed", "false_positive", "speculative", "question"}},
@@ -249,7 +249,7 @@ func (e *Engine) verify(ctx context.Context, res *Result, in Input, byPath map[s
 			v.Questions++
 		default:
 			v.Confirmed++
-			f.Preexisting = vd.Preexisting == true && replacesCode(byPath[f.Path], *f)
+			f.Preexisting = vd.Preexisting == true && len(earlierCode(byPath, *f)) > 0
 		}
 	}
 	kept := findings[:0:0]
@@ -340,7 +340,7 @@ func (e *Engine) verifyPerStep(ctx context.Context, res *Result, in Input, byPat
 	b.WriteString("\n<candidate_findings>\n")
 	for n, i := range candidates {
 		f := findings[i]
-		fmt.Fprintf(&b, "%d. [%s/%s] %s:%s %s\n   %s\n", n+1, f.Severity, f.Category, f.Path, lineRange(f), f.Title, strings.ReplaceAll(f.Body, "\n", " "))
+		b.WriteString(candidate(n+1, f, byPath))
 	}
 	if len(candidates) == 0 {
 		b.WriteString("(none)\n")

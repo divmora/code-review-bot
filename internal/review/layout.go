@@ -171,7 +171,7 @@ func (e *Engine) verifyShared(ctx context.Context, res *Result, in Input, byPath
 			t.WriteString(evidenceBlock(cands, all, max(4000, e.Limits.BatchTokens*4/6)))
 			t.WriteString("\n<candidate_findings>\n")
 			for k, f := range cands {
-				fmt.Fprintf(&t, "%d. [%s/%s] %s:%s %s\n   %s\n", k+1, f.Severity, f.Category, f.Path, lineRange(f), f.Title, strings.ReplaceAll(f.Body, "\n", " "))
+				t.WriteString(candidate(k+1, f, byPath))
 			}
 			if len(cands) == 0 {
 				t.WriteString("(none)\n")
