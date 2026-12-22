@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.18.0](https://github.com/divmora/code-review-bot/compare/v0.17.0...v0.18.0) (2026-12-22)
+
+
+### Features
+
+* **review:** find uses of functions a major library upgrade removes ([#109](https://github.com/divmora/code-review-bot/issues/109)) ([b8974d9](https://github.com/divmora/code-review-bot/commit/b8974d9a1765bf8d31ee822d2ea1a46d8c5f4993))
+
 ## [0.17.0](https://github.com/divmora/code-review-bot/compare/v0.16.2...v0.17.0) (2026-12-22)
 
 
