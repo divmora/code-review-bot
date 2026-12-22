@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.19.0](https://github.com/divmora/code-review-bot/compare/v0.18.0...v0.19.0) (2026-12-22)
+
+
+### Features
+
+* **review:** read commit messages, ask fewer questions ([#113](https://github.com/divmora/code-review-bot/issues/113)) ([5e2d1a1](https://github.com/divmora/code-review-bot/commit/5e2d1a1c796100d9d8335d3495356ac4030b8079))
+* **review:** show what a change leaves behind and code it cannot see ([#115](https://github.com/divmora/code-review-bot/issues/115)) ([ddc31c1](https://github.com/divmora/code-review-bot/commit/ddc31c193c1524f7a6a52bfec02c08b9236a6f9c))
+
 ## [0.18.0](https://github.com/divmora/code-review-bot/compare/v0.17.0...v0.18.0) (2026-12-22)
 
 
