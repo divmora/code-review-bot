@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.16.2](https://github.com/divmora/code-review-bot/compare/v0.16.1...v0.16.2) (2026-12-22)
+
+
+### Bug Fixes
+
+* **diagram:** keep whole step text, drop quotes around names and list the command ([#102](https://github.com/divmora/code-review-bot/issues/102)) ([87d03df](https://github.com/divmora/code-review-bot/commit/87d03df10b090bf6d9c4f9950e43240fd9d6faa4))
+
 ## [0.16.1](https://github.com/divmora/code-review-bot/compare/v0.16.0...v0.16.1) (2026-12-22)
 
 
