@@ -28,6 +28,9 @@ jobs:
     with:
       enable-go-quality: true
       go-version: '1.27.5'
+      # Publish nothing when the image has a high or critical CVE with a fix.
+      # Exceptions go in .trivyignore, with the reason.
+      image-scan: fail
       sha: ${{ inputs.sha || '' }}
       tag_name: ${{ inputs.tag_name || '' }}
     secrets: inherit
