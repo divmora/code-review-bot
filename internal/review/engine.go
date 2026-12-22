@@ -215,7 +215,8 @@ type Result struct {
 	// fixed, dismissed (thread resolved, code unchanged) or still open.
 	Previous *PreviousFindings `json:"previous_findings,omitempty"`
 	// Carried are earlier findings not reported again whose code didn't
-	// change: not posted, but they count towards the scores.
+	// change: not posted, but they count towards the scores and block an
+	// approval like any open finding.
 	Carried []Finding `json:"-"`
 	// open is what the summary's state keeps for the next review.
 	open []PrevFinding
@@ -352,6 +353,7 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 	if len(files) > e.Limits.MaxFiles {
 		res.TooLarge = true
 		res.Summary = fmt.Sprintf("This pull request changes %d reviewable files, above the limit of %d, so it was not reviewed automatically. Split it up, narrow `path_filters`, or ask for a review of specific files.", len(files), e.Limits.MaxFiles)
+		e.keepOpen(res, in)
 		res.Duration = time.Since(start)
 		return res, nil
 	}
@@ -375,6 +377,7 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 		if len(res.Unchanged) > 0 {
 			res.Summary = "No new reviewable changes since the last review."
 		}
+		e.keepOpen(res, in)
 		res.Duration = time.Since(start)
 		return res, nil
 	}

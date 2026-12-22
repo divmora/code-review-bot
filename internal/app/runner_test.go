@@ -82,6 +82,7 @@ type fakeGitHub struct {
 	endOnApprove  bool
 	approvals     int
 	files         string // the PR's files; "" is app.go and go.sum
+	appContent    string // app.go at the head; "" is the default
 	repoConfig    string // added to .codereview.yaml
 }
 
@@ -147,6 +148,10 @@ func (g *fakeGitHub) handler(t *testing.T) http.Handler {
 			}
 			if !strings.HasSuffix(p, "/app.go") {
 				w.WriteHeader(404)
+				return
+			}
+			if g.appContent != "" {
+				_, _ = io.WriteString(w, g.appContent)
 				return
 			}
 			_, _ = io.WriteString(w, "package app\n\nfunc A() {\n\tpanic(\"todo\")\n}\n// trailing\n")

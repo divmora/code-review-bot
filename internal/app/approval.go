@@ -13,7 +13,8 @@ import (
 type Approval struct {
 	// Block is the lowest severity that blocks approval: any finding at
 	// or above it (new, beyond max_comments, or still present from an
-	// earlier review) means no approval. Empty approves whatever the
+	// earlier review, whether this one looked at its code again or not)
+	// means no approval. Empty approves whatever the
 	// review found. Questions never block.
 	Block review.Severity
 	// MinScore, when above 0, also needs every score at least this high.
@@ -60,7 +61,7 @@ func (a Approval) Decide(res *review.Result) (verdict, reason string) {
 	}
 	if a.Block != "" {
 		n := 0
-		for _, list := range [][]review.Finding{res.Findings, res.Overflow, res.Repeated} {
+		for _, list := range [][]review.Finding{res.Findings, res.Overflow, res.Repeated, res.Carried} {
 			for _, f := range list {
 				if f.Kind != review.KindQuestion && f.Severity.AtLeast(a.Block) {
 					n++
