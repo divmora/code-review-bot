@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.15.0](https://github.com/divmora/code-review-bot/compare/v0.14.0...v0.15.0) (2026-12-22)
+
+
+### Features
+
+* **labels:** add deny patterns and companion rules ([#97](https://github.com/divmora/code-review-bot/issues/97)) ([29df977](https://github.com/divmora/code-review-bot/commit/29df977a07645b7e6ff7a5c10d76dfb47874f722))
+* **labels:** pick the project's own labels for an issue ([#96](https://github.com/divmora/code-review-bot/issues/96)) ([bf9673a](https://github.com/divmora/code-review-bot/commit/bf9673ab545a71de4e0b8a20ef64526c0fdc32ed))
+
+
+### Bug Fixes
+
+* **approve:** don't approve a PR merged or closed during the review ([#93](https://github.com/divmora/code-review-bot/issues/93)) ([f30523c](https://github.com/divmora/code-review-bot/commit/f30523cf205bd7058de639752eaf56b5db3650a9)), refs [#84](https://github.com/divmora/code-review-bot/issues/84)
+
 ## [0.14.0](https://github.com/divmora/code-review-bot/compare/v0.13.0...v0.14.0) (2026-12-21)
 
 
