@@ -189,7 +189,7 @@ func TestUpgradeCheckProblems(t *testing.T) {
 		{"no checkout", &upgradeLLM{answer: answer}, nil, "not checked: the repository can't be searched"},
 		{"model error", &upgradeLLM{err: errors.New("boom")}, used, "not checked: boom"},
 		{"bad answer", &upgradeLLM{answer: `[]`}, used, "not checked: json"},
-		{"nothing removed", &upgradeLLM{answer: `{"libraries":[]}`}, used, "named no removed functions"},
+		{"nothing removed", &upgradeLLM{answer: `{"libraries":[]}`}, MapSearch{"a.js": []byte("ok()")}, ""},
 		{"too common", &upgradeLLM{answer: answer}, many, "too common to look up: andSelf"},
 	} {
 		res, err := (&Engine{LLM: c.llm, Limits: xfLimits(), Logger: quiet, FindingsOnly: true}).Run(context.Background(), upgradeInput(t, c.repo))
@@ -244,5 +244,31 @@ ten();`, "\n")
 	// Not readable: the matching line alone.
 	if got := useSnippet(nil, Match{Line: 3, Text: "x.size()"}, removedName{name: "size", member: true}); got != "    3 | x.size()\n" {
 		t.Errorf("got %q", got)
+	}
+}
+
+// Every use is named, also those whose code isn't shown: a finding that
+// lists three of eleven calls gets three fixed.
+func TestUpgradeNoteNamesEveryUse(t *testing.T) {
+	m := &upgradeLLM{answer: `{"libraries":[]}`} // andSelf is known without the model
+	repo := MapSearch{"a.js": []byte(strings.Repeat("x.andSelf();\n", 11)), "b.js": []byte(strings.Repeat("y.swap();\n", 40))}
+	if _, err := (&Engine{LLM: m, Limits: xfLimits(), Logger: quiet, FindingsOnly: true}).Run(context.Background(), upgradeInput(t, repo)); err != nil {
+		t.Fatal(err)
+	}
+	p := m.prompt(reviewSchema)
+	for _, want := range []string{`name="andSelf" lines="11"`, "Also at, code not shown: a.js:4, a.js:5, a.js:6, a.js:7, a.js:8, a.js:9, a.js:10, a.js:11\n", "b.js:33\nand 7 more lines"} {
+		if !strings.Contains(p, want) {
+			t.Errorf("prompt lacks %q:\n%s", want, p)
+		}
+	}
+}
+
+func TestKnownRemovedOnlyForItsVersion(t *testing.T) {
+	m := &upgradeLLM{answer: `{"libraries":[]}`}
+	in := upgradeInput(t, MapSearch{"a.js": []byte("x.andSelf();\n")})
+	in.Files = []diff.File{patched(t, "package.json", "@@ -7 +7 @@\n-\"jquery\": \"^3.7.1\",\n+\"jquery\": \"^4.0.0\",\n")}
+	res, err := (&Engine{LLM: m, Limits: xfLimits(), Logger: quiet, FindingsOnly: true}).Run(context.Background(), in)
+	if err != nil || len(res.Upgrades) != 1 || res.Upgrades[0].LookedUp != 0 || !strings.Contains(res.Upgrades[0].Note, "named no removed functions") {
+		t.Errorf("%v %+v", err, res.Upgrades)
 	}
 }

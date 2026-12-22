@@ -31,7 +31,8 @@ const (
 	maxAPIUses       = 3   // uses shown per name
 	upgradeGrepLimit = 400 // a name found more often can't be told apart
 	maxUpgradeTokens = 5000
-	apiUseContext    = 3 // lines shown before and after a use
+	maxAPIUseList    = 30 // further uses listed without their code
+	apiUseContext    = 3  // lines shown before and after a use
 )
 
 // UpgradeCheck reports a major library upgrade and what still uses the
@@ -59,6 +60,7 @@ type RemovedAPI struct {
 	Uses []string `json:"uses"`
 
 	texts []string // the code of each of Uses
+	more  []string // where the other uses are, up to maxAPIUseList
 }
 
 var (
@@ -243,6 +245,16 @@ type upgradeOutput struct {
 	} `json:"libraries"`
 }
 
+// knownRemoved adds to the model's list what it doesn't name every time,
+// by library and the major version that removed it.
+var knownRemoved = map[string]map[int][]removedName{
+	"jquery": {3: {
+		{name: "andSelf", member: true, replacement: ".addBack()"},
+		{name: "swap", member: true, replacement: "own code that sets and restores the styles"},
+		{name: "size", member: true, replacement: ".length"},
+	}},
+}
+
 // removedName is one name to look up.
 type removedName struct {
 	name        string // the identifier
@@ -334,6 +346,14 @@ func (e *Engine) checkUpgrades(ctx context.Context, in Input, res *Result, files
 		u := &ups[i]
 		var names []removedName
 		seen := map[string]bool{}
+		from, _ := majorOf(u.From)
+		to, _ := majorOf(u.To)
+		for v := from + 1; v <= to; v++ {
+			for _, n := range knownRemoved[strings.ToLower(u.Library)][v] {
+				seen[n.name] = true
+				names = append(names, n)
+			}
+		}
 		for _, l := range out.Libraries {
 			if !strings.EqualFold(strings.TrimSpace(l.Library), u.Library) {
 				continue
@@ -436,6 +456,11 @@ func findRemovedAPI(ctx context.Context, in Input, fc *fileCache, changed map[st
 			api.texts = append(api.texts, useSnippet(fc.lines(ctx, m.Path), m, n))
 		}
 	}
+	for i, m := range uses {
+		if !picked[i] && len(api.more) < maxAPIUseList {
+			api.more = append(api.more, fmt.Sprintf("%s:%d", m.Path, m.Line))
+		}
+	}
 	return api, false, nil
 }
 
@@ -515,7 +540,8 @@ lines elsewhere in the repository still have them (found by name; the code is un
   method of that name, is not affected, and the name being on this list is no evidence that it is. This goes for
   verifying a finding too: one that rests on such a use is a false positive.
 - When some are real, report ONE finding for the library, kind "issue", category bug, on the line of this file that raises
-  the version. Name each function, where it is used (path:line) and what to use instead. This is a changed contract, not a
+  the version. Name each function, where it is used (path:line) and what to use instead. List every place, those given
+  without their code too (say that they were matched by name only), so that nobody fixes only some of them. This is a changed contract, not a
   speculative problem, and the uses being outside the diff is no reason to leave it out or to call it a false positive.
 - Severity major when the uses fail once this is merged. When the pull request also loads a compatibility layer that
   brings them back (jQuery Migrate, @vue/compat), severity minor: they work only for as long as it stays, so say which to
@@ -537,6 +563,12 @@ func upgradeNote(u UpgradeCheck, maxTokens int) string {
 		p.WriteString(">\n")
 		for k, at := range a.Uses {
 			fmt.Fprintf(&p, "<use at=%q>\n%s</use>\n", at, a.texts[k])
+		}
+		if len(a.more) > 0 {
+			fmt.Fprintf(&p, "Also at, code not shown: %s\n", strings.Join(a.more, ", "))
+			if n := a.Total - len(a.Uses) - len(a.more); n > 0 {
+				fmt.Fprintf(&p, "and %d more lines\n", n)
+			}
 		}
 		p.WriteString("</still_used>\n")
 		if used += estimateTokens(p.String()); used > maxTokens {
