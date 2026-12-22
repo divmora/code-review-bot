@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -54,11 +55,14 @@ func (s Severity) AtLeast(min Severity) bool { return severityRank[s] >= severit
 
 // Finding is one validated review comment.
 type Finding struct {
-	Path        string   `json:"path"`
-	OldPath     string   `json:"old_path,omitempty"`
-	StartLine   int      `json:"start_line"`
-	EndLine     int      `json:"end_line"`
-	OldLine     int      `json:"-"`
+	Path      string `json:"path"`
+	OldPath   string `json:"old_path,omitempty"`
+	StartLine int    `json:"start_line"`
+	EndLine   int    `json:"end_line"`
+	OldLine   int    `json:"-"`
+	// Side is SideOld when the lines are the old file's: a finding on a
+	// deleted file, which has no new lines. Empty is the new side.
+	Side        string   `json:"side,omitempty"`
 	Severity    Severity `json:"severity"`
 	Category    string   `json:"category"`
 	Title       string   `json:"title"`
@@ -81,12 +85,17 @@ type Finding struct {
 	URL string `json:"url,omitempty"`
 
 	lineText string
+	// removal: the finding is on a file the change only removes lines from.
+	removal bool
 	// carried is the earlier finding this one stands for (Result.Carried).
 	carried *PrevFinding
 	// repeat marks a finding already posted on the PR while it goes
 	// through verification with the new ones.
 	repeat bool
 }
+
+// SideOld marks a finding whose line numbers are the old file's.
+const SideOld = "old"
 
 // KindQuestion marks a finding posted as a question to the author.
 const KindQuestion = "question"
@@ -211,6 +220,8 @@ type Result struct {
 	Carried []Finding `json:"-"`
 	// open is what the summary's state keeps for the next review.
 	open []PrevFinding
+	// deletions is State.Deletions for the next review.
+	deletions []string
 }
 
 // allFindings are the new, overflow and repeated findings: everything still
@@ -233,6 +244,9 @@ type Input struct {
 	IncrementalFrom string
 	// PrevFileSummaries carries summaries of files not re-reviewed.
 	PrevFileSummaries map[string]string
+	// PrevDeletions are the deletion-only files an earlier review read in
+	// full; the others are reviewed even when OnlyPaths leaves them out.
+	PrevDeletions map[string]bool
 	// Known fingerprints of comments already on the PR.
 	Known map[string]bool
 	// Guidelines are repository guideline files (AGENTS.md and similar).
@@ -311,7 +325,7 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 		res.Guidelines = append(res.Guidelines, g.Path)
 	}
 
-	var files []*diff.File
+	var files, removals []*diff.File
 	byPath := map[string]*diff.File{}
 	for i := range in.Files {
 		f := &in.Files[i]
@@ -319,15 +333,22 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 			res.Skipped = append(res.Skipped, SkippedFile{f.Path, r})
 			continue
 		}
-		if in.OnlyPaths != nil && !in.OnlyPaths[f.Path] {
+		removal := onlyRemoves(f)
+		if in.OnlyPaths != nil && !in.OnlyPaths[f.Path] && (!removal || in.deletionSettled(f.Path)) {
+			if removal {
+				res.deletions = append(res.deletions, f.Path)
+			}
 			res.Unchanged = append(res.Unchanged, f.Path)
 			if s, ok := in.PrevFileSummaries[f.Path]; ok {
 				res.FileSummaries[f.Path] = s
 			}
 			continue
 		}
+		if removal {
+			removals = append(removals, f)
+			continue
+		}
 		files = append(files, f)
-		byPath[f.Path] = f
 	}
 	if len(files) > e.Limits.MaxFiles {
 		res.TooLarge = true
@@ -335,6 +356,21 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 		e.keepOpen(res, in)
 		res.Duration = time.Since(start)
 		return res, nil
+	}
+	// Deletions get what is left of max_files and a token budget of their
+	// own, so a mass deletion doesn't cost the rest of the PR its review.
+	whole := slices.Clone(files)
+	removed, shortened, tooMany := e.admitRemovals(removals, e.Limits.MaxFiles-len(files))
+	res.Skipped = append(res.Skipped, tooMany...)
+	for _, f := range removed {
+		whole = append(whole, f)
+		if s := shortened[f.Path]; s != nil {
+			f = s
+		}
+		files = append(files, f)
+	}
+	for _, f := range files {
+		byPath[f.Path] = f
 	}
 	if len(files) == 0 {
 		res.Summary = "No reviewable changes."
@@ -353,12 +389,13 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 	}
 
 	contents := e.fetchContents(ctx, in, files)
-	units := e.buildUnits(in, files, contents)
-	batches := pack(units, e.Limits.BatchTokens, linkGroups(files))
-	xf := e.newCrossFile(ctx, in, files, contents)
+	xf := e.newCrossFile(ctx, in, whole, contents)
 	if xf != nil {
 		res.CrossFile = xf.stats
 	}
+	notes := removalNotes(whole, shortened, xf)
+	units := e.buildUnits(in, files, contents, notes)
+	batches := pack(units, e.Limits.BatchTokens, linkGroups(files))
 	log.Info("reviewing", "files", len(files), "batches", len(batches), "model", e.LLM.Name())
 
 	system := buildSystem(in.Repo, in.Guidelines)
@@ -431,6 +468,7 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 	}
 
 	failed := 0 // batches where every pass failed
+	incomplete := map[string]bool{}
 	for j, r := range results {
 		i := j / passes
 		if len(r.fails) > 0 {
@@ -446,6 +484,9 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 				label += fmt.Sprintf(" pass %d", j%passes+1)
 			}
 			for _, fe := range r.fails {
+				for _, p := range unitPaths(fe.units) {
+					incomplete[p] = true
+				}
 				res.Errors = append(res.Errors, fmt.Sprintf("%s (%s): %v", firstNonEmpty(fe.label, label), strings.Join(unitPaths(fe.units), ", "), fe.err))
 				log.Error("review batch failed", "batch", firstNonEmpty(fe.label, label), "error", fe.err)
 			}
@@ -485,7 +526,15 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 		return nil, fmt.Errorf("all %d review batches failed: %s", failed, strings.Join(res.Errors, "; "))
 	}
 	for _, f := range files {
+		if shortened[f.Path] != nil {
+			// Findings on it count, but nobody read all of it.
+			res.Skipped = append(res.Skipped, SkippedFile{f.Path, SkipDeletionTooLarge})
+			continue
+		}
 		res.Reviewed = append(res.Reviewed, f.Path)
+		if onlyRemoves(f) && !incomplete[f.Path] {
+			res.deletions = append(res.deletions, f.Path)
+		}
 	}
 
 	kept := e.filter(res, in, findings)
@@ -498,7 +547,7 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 		for i := range repeats {
 			repeats[i].repeat = true
 		}
-		verified := e.verify(ctx, res, in, byPath, contents, xf, sh.reuse(e.VerifyLLM), append(kept, repeats...))
+		verified := e.verify(ctx, res, in, byPath, contents, notes, xf, sh.reuse(e.VerifyLLM), append(kept, repeats...))
 		kept = kept[:0:0]
 		for _, f := range verified {
 			if f.repeat {
@@ -536,6 +585,9 @@ func (e *Engine) fetchContents(ctx context.Context, in Input, files []*diff.File
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, 8)
 	for _, f := range files {
+		if f.Status == diff.Deleted {
+			continue // there is no new content
+		}
 		wg.Add(1)
 		go func(f *diff.File) {
 			defer wg.Done()
@@ -557,12 +609,12 @@ func (e *Engine) fetchContents(ctx context.Context, in Input, files []*diff.File
 	return out
 }
 
-func (e *Engine) buildUnits(in Input, files []*diff.File, contents map[string]string) []unit {
+func (e *Engine) buildUnits(in Input, files []*diff.File, contents, notes map[string]string) []unit {
 	budget := e.Limits.BatchTokens
 	var units []unit
 	for _, f := range files {
 		instr := append(in.Repo.InstructionsFor(f.Path), nestedFor(in.Guidelines, f.Path)...)
-		full := fileBlock(f, f.Hunks, instr, e.contextBlock(contents[f.Path], f.Hunks), "")
+		full := fileBlock(f, f.Hunks, instr, notes[f.Path]+e.contextBlock(contents[f.Path], f.Hunks), "")
 		if t := estimateTokens(full); t <= budget {
 			units = append(units, unit{f, full, t, f.Hunks})
 			continue
@@ -575,9 +627,9 @@ func (e *Engine) buildUnits(in Input, files []*diff.File, contents map[string]st
 				label = fmt.Sprintf("part %d of %d", i+1, len(parts))
 			}
 			// Keep a small window around this part's hunks if it fits.
-			txt := fileBlock(f, hs, instr, excerptBlock(contents[f.Path], hs, 15), label)
+			txt := fileBlock(f, hs, instr, notes[f.Path]+excerptBlock(contents[f.Path], hs, 15), label)
 			if estimateTokens(txt) > budget {
-				txt = fileBlock(f, hs, instr, "", label)
+				txt = fileBlock(f, hs, instr, notes[f.Path], label)
 			}
 			units = append(units, unit{f, txt, estimateTokens(txt), hs})
 		}
@@ -733,8 +785,7 @@ func fileBlock(f *diff.File, hunks []diff.Hunk, instr []string, content, part st
 		b.WriteString("<instructions>\n" + strings.Join(instr, "\n") + "\n</instructions>\n")
 	}
 	b.WriteString(content) // pre-rendered <full_content> or <context_excerpt>
-	view := diff.File{Path: f.Path, Hunks: hunks}
-	b.WriteString("<diff>\n" + view.Annotated() + "</diff>\n</file>\n")
+	b.WriteString("<diff>\n" + annotated(f, hunks) + "</diff>\n</file>\n")
 	return b.String()
 }
 
@@ -810,6 +861,13 @@ type rawComment struct {
 // one hunk and touch an added line (or a pure-deletion hunk), so the bot
 // never comments on code the change did not touch.
 func validate(f *diff.File, c rawComment) (Finding, bool) {
+	if onlyRemoves(f) {
+		return validateRemoval(f, c)
+	}
+	return validateLines(f, c)
+}
+
+func validateLines(f *diff.File, c rawComment) (Finding, bool) {
 	end, start := c.end, c.start
 	if end <= 0 {
 		end = start

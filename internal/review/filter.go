@@ -32,37 +32,47 @@ const (
 	SkipNoTextChanges = "no textual changes"
 )
 
+// Skip reasons for deletions the bot can't judge (issue #104). They keep
+// the bot from approving, like any other unreviewed change.
+const (
+	SkipDeletedNoContent  = "deleted, and the diff doesn't show its content"
+	SkipDeletionTooLarge  = "deletion too large to review in full"
+	SkipTooManyDeletions  = "too many deletions to review"
+	skipIgnoredByDefault  = "ignored by default (lockfile, generated, vendored or asset)"
+	skipDiffTooLargeOnAPI = "diff too large for the code host API"
+)
+
 // Unreviewed reports whether a skipped file holds a change nobody reviewed
-// that the repository's own config didn't exclude: deleted, binary,
-// truncated, generated, ignored by default or deletion-only. The PR's
-// author controls those files, so they keep the bot from approving.
+// that the repository's own config didn't exclude: binary, truncated,
+// generated, ignored by default, or a deletion the bot couldn't judge. The
+// PR's author controls those files, so they keep the bot from approving.
 func (s SkippedFile) Unreviewed() bool {
 	return s.Reason != SkipPathFilters && s.Reason != SkipNoTextChanges
 }
 
 // skipReason says why a file is not reviewed, or "" to review it.
 func skipReason(f *diff.File, rc *config.RepoConfig) string {
+	// First, so that a repository can accept any change under a path it
+	// excludes, whatever kind it is (issue #104).
+	if !rc.IncludePath(f.Path) {
+		return SkipPathFilters
+	}
 	switch {
-	case f.Status == diff.Deleted:
-		return "deleted"
 	case f.Binary:
 		return "binary"
 	case f.Truncated:
-		return "diff too large for the code host API"
+		return skipDiffTooLargeOnAPI
+	case len(f.Hunks) == 0 && f.Status == diff.Deleted:
+		// An empty file, or content the host withheld: they look the same.
+		return SkipDeletedNoContent
 	case len(f.Hunks) == 0:
 		return SkipNoTextChanges
-	}
-	if !rc.IncludePath(f.Path) {
-		return SkipPathFilters
 	}
 	// Repo include patterns may re-include defaults, e.g. "dist/keep.js".
 	for _, p := range defaultIgnores {
 		if config.Match(p, f.Path) && !explicitlyIncluded(rc, f.Path) {
-			return "ignored by default (lockfile, generated, vendored or asset)"
+			return skipIgnoredByDefault
 		}
-	}
-	if f.AddedCount() == 0 {
-		return "only deletions"
 	}
 	for _, h := range f.Hunks {
 		for i, l := range h.Lines {

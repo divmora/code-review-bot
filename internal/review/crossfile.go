@@ -148,9 +148,17 @@ type symbol struct {
 	// caller: the change defines or edits it, so its call sites matter;
 	// otherwise the change calls it and its definition matters.
 	caller bool
+	// removed: the change deletes it, so any remaining mention matters.
+	removed bool
+	// module: a deleted file's module name; only import-like lines count.
+	module bool
 	// from is the changed file it came from.
 	from string
 }
+
+// key identifies a lookup: the same name can be looked up for its callers,
+// its definition and, once removed, for any remaining mention.
+func (s symbol) key() string { return fmt.Sprint(s.caller, s.removed, s.module, s.name) }
 
 // fileSymbols finds the symbols a file's change touches, most useful
 // first: definitions on changed lines (a new signature), then the
@@ -250,6 +258,11 @@ type symbolContext struct {
 	sym   symbol
 	snips []snippet
 	total int // call sites found (callers)
+	// For a removed symbol: too common a name to tell its uses apart,
+	// where the first uses are, and where the name is still defined.
+	common    bool
+	uses      []string
+	definedIn string
 }
 
 // crossFile holds the related code found for a review.
@@ -263,6 +276,8 @@ type crossFile struct {
 	// in a file of the batch needs no lookup).
 	defined map[string]map[string]bool
 	byFile  map[string][]*symbolContext
+	// removed says, per file, what the lookup of each removed name found.
+	removed map[string][]string
 	stats   *CrossFileStats
 }
 
@@ -293,6 +308,7 @@ func (e *Engine) newCrossFile(ctx context.Context, in Input, files []*diff.File,
 		changed:    map[string]bool{},
 		defined:    map[string]map[string]bool{},
 		byFile:     map[string][]*symbolContext{},
+		removed:    map[string][]string{},
 		stats:      &CrossFileStats{Source: in.SearchSource},
 	}
 	for i := range in.Files {
@@ -300,6 +316,7 @@ func (e *Engine) newCrossFile(ctx context.Context, in Input, files []*diff.File,
 		cf.changed[in.Files[i].OldPath] = true
 	}
 	var defs, encl, calls []symbol
+	var gone [][]symbol // removed names, per file
 	for _, f := range files {
 		names := map[string]bool{}
 		for _, l := range strings.Split(contents[f.Path], "\n") {
@@ -316,6 +333,10 @@ func (e *Engine) newCrossFile(ctx context.Context, in Input, files []*diff.File,
 		}
 		cf.defined[f.Path] = names
 		d, en, c := fileSymbols(f, contents[f.Path])
+		if onlyRemoves(f) {
+			gone = append(gone, removedSymbols(f, d))
+			d = nil
+		}
 		defs, encl, calls = append(defs, d...), append(encl, en...), append(calls, c...)
 	}
 	// Callees defined in any changed file are in the prompt (or in another
@@ -343,11 +364,12 @@ func (e *Engine) newCrossFile(ctx context.Context, in Input, files []*diff.File,
 	}
 	var syms []symbol
 	seen := map[string]bool{}
-	for i := 0; i < max(len(callers), len(callees)); i++ {
-		for _, list := range [][]symbol{callers, callees} {
+	removed := roundRobin(gone)
+	for i := 0; i < max(len(callers), len(callees), len(removed)); i++ {
+		for _, list := range [][]symbol{callers, callees, removed} {
 			if i < len(list) {
 				s := list[i]
-				key := fmt.Sprint(s.caller, s.name)
+				key := s.key()
 				if !seen[key] && len(syms) < cfg.MaxSymbols {
 					seen[key] = true
 					syms = append(syms, s)
@@ -358,9 +380,10 @@ func (e *Engine) newCrossFile(ctx context.Context, in Input, files []*diff.File,
 	if len(syms) == 0 {
 		return cf
 	}
+	results := make([]*symbolContext, len(syms))
+	defer func() { cf.noteRemoved(removed, syms, results) }()
 	ctx, cancel := context.WithTimeout(ctx, crossFileTime)
 	defer cancel()
-	results := make([]*symbolContext, len(syms))
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, 4)
 	reader := &fileCache{search: in.Search, files: map[string][]string{}}
@@ -455,26 +478,35 @@ func (cf *crossFile) lookup(ctx context.Context, in Input, fc *fileCache, s symb
 	if err != nil {
 		return nil, err
 	}
-	if more {
-		return nil, nil // too common a name to tell its uses apart
+	if more { // too common a name to tell its uses apart
+		if s.removed {
+			return &symbolContext{sym: s, common: true}, nil
+		}
+		return nil, nil
 	}
 	sc := &symbolContext{sym: s}
 	callPat := regexp.MustCompile(`\b` + regexp.QuoteMeta(s.name) + `\s*[(<]`)
 	var defs, sites []Match
 	for _, m := range matches {
-		if m.Path == s.from || !usable(&in.Repo, m.Path) || len(m.Text) > 500 {
+		if m.Path == s.from && !s.removed || !usable(&in.Repo, m.Path) || len(m.Text) > 500 {
 			continue
 		}
 		if cf.excludeAll && cf.changed[m.Path] {
 			continue
 		}
+		if s.module && !importRe.MatchString(m.Text) {
+			continue
+		}
 		if d, ok := parseDef(m.Text); ok {
 			if d.name == s.name {
 				defs = append(defs, m)
+				continue
 			}
-			continue
+			if !s.removed { // a removed name in another's signature is a use
+				continue
+			}
 		}
-		if s.caller && (s.typ || callPat.MatchString(m.Text)) {
+		if s.caller && (s.typ || s.removed || callPat.MatchString(m.Text)) {
 			sites = append(sites, m)
 		}
 	}
@@ -492,8 +524,16 @@ func (cf *crossFile) lookup(ctx context.Context, in Input, fc *fileCache, s symb
 		return sc, nil
 	}
 	sc.total = len(sites)
+	if s.removed && len(defs) > 0 {
+		sc.definedIn = fmt.Sprintf("%s:%d", defs[0].Path, defs[0].Line)
+	}
 	// Prefer call sites in different files, non-test code first.
 	sort.SliceStable(sites, func(i, j int) bool { return !isTest(sites[i].Path) && isTest(sites[j].Path) })
+	if s.removed {
+		for _, m := range sites[:min(len(sites), 5)] {
+			sc.uses = append(sc.uses, fmt.Sprintf("%s:%d", m.Path, m.Line))
+		}
+	}
 	used := map[string]bool{}
 	var picked []Match
 	for pass := 0; pass < 2 && len(picked) < cfg.MaxCallSites; pass++ {
@@ -699,7 +739,7 @@ func (cf *crossFile) block(paths []string, skip map[string]bool, maxTokens int) 
 	}
 	for _, p := range uniq(paths) {
 		for _, sc := range cf.byFile[p] {
-			key := fmt.Sprint(sc.sym.caller, sc.sym.name)
+			key := sc.sym.key()
 			if emitted[key] {
 				continue
 			}
@@ -721,7 +761,9 @@ func (cf *crossFile) block(paths []string, skip map[string]bool, maxTokens int) 
 				continue
 			}
 			var txt string
-			if sc.sym.caller {
+			if sc.sym.removed {
+				txt = fmt.Sprintf("<remaining_uses symbol=%q removed_from=%q uses=\"%d\">\n%s</remaining_uses>\n", sc.sym.name, sc.sym.from, sc.total, part.String())
+			} else if sc.sym.caller {
 				txt = fmt.Sprintf("<callers symbol=%q changed_in=%q call_sites_in_other_files=\"%d\">\n%s</callers>\n", sc.sym.name, sc.sym.from, sc.total, part.String())
 			} else {
 				txt = fmt.Sprintf("<definition symbol=%q called_from=%q>\n%s</definition>\n", sc.sym.name, sc.sym.from, part.String())

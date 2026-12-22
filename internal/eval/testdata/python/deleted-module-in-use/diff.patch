@@ -1,0 +1,12 @@
+diff --git a/shop/rounding.py b/shop/rounding.py
+deleted file mode 100644
+--- a/shop/rounding.py
++++ /dev/null
+@@ -1,7 +0,0 @@
+-"""Money rounding helpers."""
+-from decimal import ROUND_HALF_EVEN, Decimal
+-
+-
+-def round_cents(amount: Decimal) -> Decimal:
+-    """Round to whole cents, half to even."""
+-    return amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_EVEN)

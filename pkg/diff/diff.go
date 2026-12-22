@@ -237,6 +237,12 @@ func (f *File) AddedLines() map[int]bool {
 	return out
 }
 
+// RemovedOnly reports whether the diff shows removed lines and nothing else:
+// a deleted or emptied file. It then has no new-side line to comment on.
+func (f *File) RemovedOnly() bool {
+	return f.DeletedCount() > 0 && f.count(Add) == 0 && f.count(Context) == 0
+}
+
 // AddedCount and DeletedCount report change size.
 func (f *File) AddedCount() int   { return f.count(Add) }
 func (f *File) DeletedCount() int { return f.count(Del) }
@@ -272,6 +278,22 @@ func (h *Hunk) LineAt(newNo int) *Line {
 		}
 	}
 	return nil
+}
+
+// AnnotatedRemoved renders a RemovedOnly file's hunks with old-side line
+// numbers, since it has no others.
+//
+//	@@ -1,2 +0,0 @@
+//	   1 - | removed
+func (f *File) AnnotatedRemoved() string {
+	var b strings.Builder
+	for _, h := range f.Hunks {
+		fmt.Fprintf(&b, "@@ -%d,%d +%d,%d @@ %s\n", h.OldStart, h.OldLines, h.NewStart, h.NewLines, h.Section)
+		for _, l := range h.Lines {
+			fmt.Fprintf(&b, "%5d - | %s\n", l.OldNo, l.Text)
+		}
+	}
+	return b.String()
 }
 
 // Annotated renders the file's hunks with new-side line numbers so a model

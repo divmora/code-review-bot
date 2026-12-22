@@ -401,6 +401,10 @@ func (r *Runner) Review(ctx context.Context, c vcs.Client, ref vcs.Ref, opts Opt
 			if len(state.State) > 0 && json.Unmarshal(state.State, &prev) == nil {
 				in.PrevFileSummaries = prev.FileSummaries
 				in.PrevDiagram = prev.Diagram
+				in.PrevDeletions = map[string]bool{}
+				for _, p := range prev.Deletions {
+					in.PrevDeletions[p] = true
+				}
 			}
 		}
 	}
@@ -930,6 +934,10 @@ func (r *Runner) previousFindings(ctx context.Context, c vcs.Client, pr *vcs.PR,
 			}
 		}
 		switch {
+		case p.Removed:
+			// About removed code: a missing file is still removed. It was
+			// dealt with if the file changed since or the code is back.
+			p.Changed = changed != nil || !gone[p.Path] && review.CodeStillThere(contents[p.Path], *p)
 		case gone[p.Path]:
 			p.Changed = true
 		case p.CodeHash != "":

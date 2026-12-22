@@ -66,7 +66,7 @@ func TestNestedGuidelinesReachFileBlock(t *testing.T) {
 	h, _ := diff.ParsePatch("@@ -1 +1 @@\n-a\n+b\n")
 	f := diff.File{Path: "api/x.php", OldPath: "api/x.php", Status: diff.Modified, Hunks: h}
 	e := &Engine{Limits: config.Review{BatchTokens: 40000, FullFileMaxLines: 800, ContextLines: 60}}
-	units := e.buildUnits(Input{Repo: defaults(), Guidelines: []Guideline{{Path: "api/AGENTS.md", Dir: "api", Content: "Use form requests."}}}, []*diff.File{&f}, nil)
+	units := e.buildUnits(Input{Repo: defaults(), Guidelines: []Guideline{{Path: "api/AGENTS.md", Dir: "api", Content: "Use form requests."}}}, []*diff.File{&f}, nil, nil)
 	if len(units) != 1 || !strings.Contains(units[0].text, "<instructions>\nGuidelines from api/AGENTS.md:\nUse form requests.") {
 		t.Errorf("nested guideline missing from file block:\n%s", units[0].text)
 	}

@@ -30,6 +30,9 @@ type PrevFinding struct {
 	// wasn't in the diff.
 	CodeHash  string `json:"code,omitempty"`
 	CodeLines int    `json:"lines,omitempty"`
+	// Removed: the finding is about removed code, which CodeHash then
+	// identifies: finding it in the file again means it was restored.
+	Removed bool `json:"removed,omitempty"`
 
 	// Changed is set by the caller before a review: the code at the
 	// finding changed (or the file is gone) since the previous review.
@@ -229,8 +232,11 @@ func (r *Result) openState(files []diff.File) []PrevFinding {
 			continue
 		}
 		hash, n := findingCode(files, f)
+		if f.removal {
+			hash, n = removedCode(files, f)
+		}
 		out = append(out, PrevFinding{Path: f.Path, Start: f.StartLine, End: f.EndLine, Severity: f.Severity, Category: f.Category,
-			Title: f.Title, Fingerprint: f.Fingerprint, CodeHash: hash, CodeLines: n})
+			Title: f.Title, Fingerprint: f.Fingerprint, CodeHash: hash, CodeLines: n, Removed: f.removal})
 	}
 	return out
 }
