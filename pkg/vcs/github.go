@@ -266,9 +266,13 @@ type ghReviewComment struct {
 }
 
 func toGH(c Comment) ghReviewComment {
-	gc := ghReviewComment{Path: c.Path, Body: c.Body, Line: c.Line, Side: "RIGHT"}
+	side := "RIGHT"
+	if c.OldSide {
+		side = "LEFT"
+	}
+	gc := ghReviewComment{Path: c.Path, Body: c.Body, Line: c.Line, Side: side}
 	if c.StartLine > 0 && c.StartLine < c.Line {
-		gc.StartLine, gc.StartSide = c.StartLine, "RIGHT"
+		gc.StartLine, gc.StartSide = c.StartLine, side
 	}
 	return gc
 }
@@ -300,9 +304,9 @@ func (g *GitHubClient) PostInline(ctx context.Context, pr *PR, header string, co
 	var rejected []Comment
 	single := fmt.Sprintf("/repos/%s/pulls/%d/comments", repoPath(pr.Repo), pr.Number)
 	for i, c := range comments {
-		body := map[string]any{"commit_id": pr.HeadSHA, "path": gcs[i].Path, "body": gcs[i].Body, "line": gcs[i].Line, "side": "RIGHT"}
+		body := map[string]any{"commit_id": pr.HeadSHA, "path": gcs[i].Path, "body": gcs[i].Body, "line": gcs[i].Line, "side": gcs[i].Side}
 		if gcs[i].StartLine > 0 {
-			body["start_line"], body["start_side"] = gcs[i].StartLine, "RIGHT"
+			body["start_line"], body["start_side"] = gcs[i].StartLine, gcs[i].StartSide
 		}
 		var posted struct {
 			HTMLURL string `json:"html_url"`

@@ -297,10 +297,12 @@ code; without it, it is a false positive or at most a question.`
 // crossCheckMissing turns "X is missing" findings the verifier did not
 // judge into questions when another changed file adds X. Verification off
 // or failed, and findings the verifier added itself, have no verdict.
+// Findings about a removal are left alone: a line that names the removed
+// code is more likely a use of it than its replacement.
 func crossCheckMissing(res *Result, fs []Finding, files []*diff.File) {
 	for i := range fs {
 		f := &fs[i]
-		if f.Source == "secret-scan" || f.Kind == KindQuestion || f.Verdict != "" || !claimsMissing(*f) {
+		if f.Source == "secret-scan" || f.removal || f.Kind == KindQuestion || f.Verdict != "" || !claimsMissing(*f) {
 			continue
 		}
 		hits := prEvidence(*f, files)

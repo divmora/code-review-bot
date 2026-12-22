@@ -271,7 +271,7 @@ func TestSplitLargeFile(t *testing.T) {
 	h, _ := diff.ParsePatch(sb.String())
 	f := diff.File{Path: "big.go", OldPath: "big.go", Status: diff.Added, Hunks: h}
 	e := &Engine{Limits: config.Review{BatchTokens: 2000}}
-	units := e.buildUnits(Input{Repo: defaults()}, []*diff.File{&f}, nil)
+	units := e.buildUnits(Input{Repo: defaults()}, []*diff.File{&f}, nil, nil)
 	if len(units) < 3 {
 		t.Fatalf("want the file split into parts, got %d", len(units))
 	}

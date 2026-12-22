@@ -52,7 +52,7 @@ func ToComments(fs []Finding, platform string) []vcs.Comment {
 	out := make([]vcs.Comment, 0, len(fs))
 	for _, f := range fs {
 		out = append(out, vcs.Comment{
-			Path: f.Path, OldPath: f.OldPath, StartLine: f.StartLine, Line: f.EndLine, OldLine: f.OldLine,
+			Path: f.Path, OldPath: f.OldPath, StartLine: f.StartLine, Line: f.EndLine, OldLine: f.OldLine, OldSide: f.Side == SideOld,
 			Body: CommentBody(f, platform), Fingerprint: f.Fingerprint,
 		})
 	}
@@ -74,6 +74,10 @@ type State struct {
 	Diagram *Diagram `json:"diagram,omitempty"`
 	// Labels are the labels picked and the ones the bot set itself.
 	Labels *LabelState `json:"labels,omitempty"`
+	// Deletions are the deletion-only files reviewed in full. Only these
+	// count as reviewed in the next incremental review: a deletion that was
+	// skipped (or predates issue #104) must not pass as unchanged.
+	Deletions []string `json:"deletions,omitempty"`
 }
 
 // summaryScoresRe reads the scores row of an older summary's table.
@@ -380,7 +384,7 @@ func SummaryMarkdown(res *Result, opts SummaryOptions) string {
 	if res.HeadSHA != "" {
 		b.WriteString(vcs.ReviewedSHATag(res.HeadSHA) + "\n")
 	}
-	state := State{FileSummaries: res.FileSummaries, Findings: res.open, Diagram: res.Diagram, Labels: res.LabelState}
+	state := State{FileSummaries: res.FileSummaries, Findings: res.open, Diagram: res.Diagram, Labels: res.LabelState, Deletions: res.deletions}
 	if res.Scores != nil {
 		state.Scores, state.ScoresSHA, state.OpenFindings = res.Scores, res.HeadSHA, OpenFindings(res.scoreFindings())
 	} else if c := res.carry; c != nil {

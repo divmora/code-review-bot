@@ -18,6 +18,7 @@ import (
 	"github.com/divmora/code-review-bot/internal/config"
 	"github.com/divmora/code-review-bot/internal/llm"
 	"github.com/divmora/code-review-bot/internal/review"
+	"github.com/divmora/code-review-bot/pkg/diff"
 )
 
 var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -43,6 +44,9 @@ func TestBuiltinBenchmark(t *testing.T) {
 			clean++
 		}
 		for _, f := range c.Files {
+			if f.Status == diff.Deleted {
+				continue
+			}
 			if _, ok := c.Full[f.Path]; !ok {
 				t.Errorf("%s: no files/%s for context", c.Name, f.Path)
 			}
@@ -101,6 +105,38 @@ func TestLoadDirValidates(t *testing.T) {
 				t.Fatalf("err = %v, want %q", err, tc.err)
 			}
 		})
+	}
+}
+
+// In a file the diff only removes lines from, an issue may sit on the lines
+// shown; in a deleted file, on its old lines (issue #104).
+func TestLoadDirDeletions(t *testing.T) {
+	const deletions = `diff --git a/a.go b/a.go
+--- a/a.go
++++ b/a.go
+@@ -1,4 +1,3 @@
+ package a
+-var x = 1
+ func f() {}
+ func g() {}
+diff --git a/b.go b/b.go
+deleted file mode 100644
+--- a/b.go
++++ /dev/null
+@@ -1,2 +0,0 @@
+-package b
+-var y = 1
+`
+	for _, tc := range []struct {
+		path string
+		line int
+		ok   bool
+	}{{"a.go", 2, true}, {"a.go", 9, false}, {"b.go", 2, true}, {"b.go", 3, false}} {
+		dir := t.TempDir()
+		writeCase(t, dir, fmt.Sprintf("title: t\nexpect:\n  - id: x\n    path: %s\n    start_line: %d\n", tc.path, tc.line), deletions)
+		if _, err := LoadDir(dir); (err == nil) != tc.ok {
+			t.Errorf("%s:%d: err = %v, want ok=%v", tc.path, tc.line, err, tc.ok)
+		}
 	}
 }
 
@@ -217,7 +253,7 @@ func TestRunScoresModels(t *testing.T) {
 	if m.Expected != expected || m.Found != expected-1 || m.FailedRuns != 1 || m.JSONFailures != 1 {
 		t.Fatalf("model %+v", m)
 	}
-	if m.FalsePositives != 1 || m.CleanFalsePositives != 1 || m.CleanRuns != 3 {
+	if m.FalsePositives != 1 || m.CleanFalsePositives != 1 || m.CleanRuns != 4 {
 		t.Fatalf("false positives: %+v", m)
 	}
 	if m.StructuredOutput != "forced_tool" || m.Calls != int(o.calls.Load()) || m.InputTokens == 0 {

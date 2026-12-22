@@ -53,7 +53,9 @@ func (a Approval) Decide(res *review.Result) (verdict, reason string) {
 	switch {
 	case res == nil, res.TooLarge:
 		return verdictUnknown, "the change was too large to review"
-	case len(res.Reviewed) == 0:
+	}
+	n, names := unreviewed(res.Skipped)
+	if len(res.Reviewed) == 0 && n == 0 {
 		return verdictUnknown, "nothing was reviewed"
 	}
 	if a.Block != "" {
@@ -73,9 +75,9 @@ func (a Approval) Decide(res *review.Result) (verdict, reason string) {
 		return verdictUnknown, "part of the review failed"
 	}
 	// Files the review skipped that the base branch's path_filters didn't
-	// exclude (deleted, generated, too large, ignored by default...) can
+	// exclude (generated, too large, ignored by default...) can
 	// hide a change: no approval for code nobody looked at.
-	if n, names := unreviewed(res.Skipped); n > 0 {
+	if n > 0 {
 		return verdictUnknown, fmt.Sprintf("%d changed file(s) weren't reviewed: %s; exclude files you accept unreviewed in the base branch's path_filters",
 			n, strings.Join(names, ", "))
 	}

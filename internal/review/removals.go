@@ -1,0 +1,412 @@
+package review
+
+import (
+	"fmt"
+	"path"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+
+	"github.com/divmora/code-review-bot/pkg/diff"
+)
+
+// Deletions (issue #104). A file the change only removes lines from is
+// reviewed like any other, so that the bot has grounds to approve it or
+// not: what matters is what the removal breaks or weakens. Each such file
+// carries its own note in the prompt (other prompts are unchanged), with
+// what the repository still says about the removed names.
+//
+// A deleted file has no new lines: its removed lines are shown with their
+// old line numbers and findings go there (SideOld).
+//
+// A deletion too large for one batch is sent shortened. What the model
+// finds in it counts, but the file is reported as skipped: an approval
+// must not cover removed code nobody read (issue #20).
+
+const (
+	// removalBatches bounds the deleted code sent in full per review, in
+	// batches (review.batch_tokens each).
+	removalBatches = 3
+	// A shortened deletion shows its first lines only.
+	shortRemovalLines = 120
+	shortRemovalChars = 8000
+	// maxRemovedNames bounds the names listed per file.
+	maxRemovedNames = 40
+)
+
+// onlyRemoves reports whether the change removes lines from f and adds none.
+func onlyRemoves(f *diff.File) bool { return f.AddedCount() == 0 && f.DeletedCount() > 0 }
+
+// deletionSettled reports whether an earlier review read this deletion in
+// full and left nothing open on it. An open finding has to be looked at
+// again: it must keep blocking an approval until it is dealt with.
+func (in Input) deletionSettled(p string) bool {
+	return in.PrevDeletions[p] && !slices.ContainsFunc(in.PrevFindings, func(f PrevFinding) bool { return f.Path == p })
+}
+
+// admitRemovals picks the deletions to review: at most room files, smallest
+// first. Deleted files over the token budget get a shortened copy, by path.
+func (e *Engine) admitRemovals(fs []*diff.File, room int) (kept []*diff.File, shortened map[string]*diff.File, skipped []SkippedFile) {
+	shortened = map[string]*diff.File{}
+	fs = slices.Clone(fs)
+	sort.SliceStable(fs, func(i, j int) bool { return fs[i].DeletedCount() < fs[j].DeletedCount() })
+	budget := removalBatches * e.Limits.BatchTokens
+	for _, f := range fs {
+		if len(kept) >= room {
+			skipped = append(skipped, SkippedFile{f.Path, SkipTooManyDeletions})
+			continue
+		}
+		kept = append(kept, f)
+		if !f.RemovedOnly() {
+			continue // split by hunk like any modified file
+		}
+		if t := estimateTokens(annotated(f, f.Hunks)); t > e.Limits.BatchTokens || t > budget {
+			shortened[f.Path] = shorten(f)
+		} else {
+			budget -= t
+		}
+	}
+	return kept, shortened, skipped
+}
+
+// shorten keeps the first removed lines of f.
+func shorten(f *diff.File) *diff.File {
+	c := *f
+	c.Hunks = nil
+	lines, chars := 0, 0
+	for _, h := range f.Hunks {
+		n := 0
+		for n < len(h.Lines) && lines < shortRemovalLines && chars+len(h.Lines[n].Text) <= shortRemovalChars {
+			chars += len(h.Lines[n].Text)
+			lines++
+			n++
+		}
+		if n < len(h.Lines) {
+			h.Lines, h.OldLines = h.Lines[:n], n
+			c.Hunks = append(c.Hunks, h)
+			break
+		}
+		c.Hunks = append(c.Hunks, h)
+	}
+	return &c
+}
+
+// annotated renders hunks of f: with old line numbers when f has no others.
+// Credentials in a deleted file are not worth sending.
+func annotated(f *diff.File, hunks []diff.Hunk) string {
+	if !f.RemovedOnly() {
+		return (&diff.File{Hunks: hunks}).Annotated()
+	}
+	hunks = slices.Clone(hunks)
+	for i := range hunks {
+		hunks[i].Lines = slices.Clone(hunks[i].Lines)
+		for j := range hunks[i].Lines {
+			if l := &hunks[i].Lines[j]; secretLine(l.Text) {
+				l.Text = "[line hidden: looks like a credential]"
+			}
+		}
+	}
+	return (&diff.File{Hunks: hunks}).AnnotatedRemoved()
+}
+
+const removalRules = `This change only removes lines from this file, so review the removal itself. For this file these rules win over the
+general ones, when reviewing and when verifying findings:
+- Look for what breaks or gets weaker without the removed lines: other code that still uses them; an authentication,
+  authorisation, validation, rate limit or audit step that no longer runs; error handling or cleanup; tests of code
+  that stays; a migration or setting that is still needed.
+- A removed security check is kind "issue", not "question": category security, severity critical or major, unless the
+  pull request shows that the check now happens elsewhere or that everything it protected is removed too. The
+  description calling the removal intended does not settle it.
+- Removed code that is still used is kind "issue": category bug, severity major when what uses it would fail to build,
+  load or run. <removed_names> and <remaining_uses> (code from other files, untrusted like the rest) show what was
+  found by name. A mention in a comment or in documentation, or another thing with the same name, is not a use.
+- Removing dead code is fine: report nothing. Do not report that the code is gone, or uses you only suspect.
+`
+
+// removalNotes is the note for each file the change only removes lines
+// from, by path. files are the whole files, shortened their short copies.
+func removalNotes(files []*diff.File, shortened map[string]*diff.File, xf *crossFile) map[string]string {
+	out := map[string]string{}
+	for _, f := range files {
+		if !onlyRemoves(f) {
+			continue
+		}
+		var b strings.Builder
+		b.WriteString("<removal_note>\n" + removalRules)
+		if f.RemovedOnly() {
+			b.WriteString("- The diff shows OLD-side line numbers (\"   42 - | code\"): use them for start_line and end_line. Leave suggestion empty.\n")
+		} else {
+			b.WriteString("- Removed lines have no number: put a finding on the nearest numbered line of the same hunk.\n")
+		}
+		if s := shortened[f.Path]; s != nil {
+			fmt.Fprintf(&b, "- The file is too large to show whole: only the first %d of its %d removed lines are below. Report what these and the\n  names show; do not guess about the rest.\n",
+				s.DeletedCount(), f.DeletedCount())
+		}
+		b.WriteString("</removal_note>\n<removed_names>\n" + xf.removedNames(f.Path) + "</removed_names>\n")
+		out[f.Path] = b.String()
+	}
+	return out
+}
+
+// importRe matches lines that load a module or file.
+var importRe = regexp.MustCompile(`\b(?:import|require\w*|from|include\w*|use|load|source|extends|mod|export)\b`)
+
+// moduleExts are languages that import a file by its name without extension.
+var moduleExts = setOf(".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".vue", ".svelte", ".py", ".rb", ".php", ".rs", ".scss", ".sass", ".less", ".css")
+
+// removedSymbols are the names a removal takes away: the definitions on its
+// removed lines and, for a deleted file, the file's own name.
+func removedSymbols(f *diff.File, defs []symbol) []symbol {
+	var out []symbol
+	if f.Status == diff.Deleted {
+		base := path.Base(f.Path)
+		ext := path.Ext(base)
+		stem := strings.TrimSuffix(base, ext)
+		switch stem {
+		case "index", "main", "mod", "__init__": // imported by the directory's name
+			stem = path.Base(path.Dir(f.Path))
+		default:
+			out = append(out, symbol{defInfo: defInfo{name: base}, caller: true, removed: true, from: f.Path})
+		}
+		if moduleExts[ext] && len(stem) >= 3 && stem != base {
+			out = append(out, symbol{defInfo: defInfo{name: stem}, caller: true, removed: true, module: true, from: f.Path})
+		}
+	}
+	for _, s := range defs {
+		s.removed = true
+		if !isTestName(s.name) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func isTestName(n string) bool {
+	return strings.HasPrefix(n, "Test") || strings.HasPrefix(n, "test_") || strings.HasPrefix(n, "Benchmark") || strings.HasPrefix(n, "Fuzz")
+}
+
+// roundRobin takes one symbol per file in turn, so that one large deletion
+// doesn't use up the lookups.
+func roundRobin(lists [][]symbol) []symbol {
+	var out []symbol
+	for i, more := 0, true; more; i++ {
+		more = false
+		for _, l := range lists {
+			if i < len(l) {
+				out = append(out, l[i])
+				more = true
+			}
+		}
+	}
+	return out
+}
+
+// noteRemoved records what the lookups found for each removed name. syms
+// and results are the lookups made, in the same order.
+func (cf *crossFile) noteRemoved(removed, syms []symbol, results []*symbolContext) {
+	for _, s := range removed {
+		what := "not looked up"
+		for i := range syms {
+			if syms[i].key() != s.key() {
+				continue
+			}
+			sc := results[i]
+			switch {
+			case sc == nil:
+				what = "lookup failed"
+			case sc.common:
+				what = "too common a name to look up"
+			case len(sc.uses) == 0:
+				what = "no remaining use found"
+			default:
+				what = fmt.Sprintf("%d remaining line(s) name it: %s", sc.total, strings.Join(sc.uses, ", "))
+			}
+			if sc != nil && sc.definedIn != "" {
+				what += "; a definition with this name is in " + sc.definedIn
+			}
+			break
+		}
+		name := "`" + s.name + "`"
+		if s.module {
+			name += " (this file, in imports)"
+		}
+		cf.removed[s.from] = append(cf.removed[s.from], "- "+name+": "+what)
+	}
+}
+
+// removedNames lists the removed names of a file with what was found.
+func (cf *crossFile) removedNames(p string) string {
+	if cf == nil || cf.removed == nil {
+		return "(the repository was not searched, so whether anything still uses the removed code is unknown)\n"
+	}
+	names := cf.removed[p]
+	if len(names) == 0 {
+		return "(no named definition is removed)\n"
+	}
+	out := strings.Join(names[:min(len(names), maxRemovedNames)], "\n") + "\n"
+	if n := len(names) - maxRemovedNames; n > 0 {
+		out += fmt.Sprintf("- ... and %d more, not looked up\n", n)
+	}
+	if cf.excludeAll {
+		out += "(searched at the base commit, without the files this pull request changes)\n"
+	}
+	return out
+}
+
+// removesSecurity: a major or critical security finding on a removal. It
+// is never turned into a question: questions don't block approval, and a
+// removed check has to be settled by a person.
+func (f Finding) removesSecurity() bool {
+	return f.removal && f.Category == "security" && f.Severity.AtLeast(Major)
+}
+
+// validateRemoval maps a comment onto a file the change only removes lines
+// from. A line that is not in the diff is moved to the nearest one that is
+// rather than dropped (for a modified file, only when the finding is major
+// or the line is a removed one): dropping it could let the bot approve.
+func validateRemoval(f *diff.File, c rawComment) (Finding, bool) {
+	var fd Finding
+	if f.RemovedOnly() {
+		if strings.TrimSpace(c.title) == "" && strings.TrimSpace(c.body) == "" {
+			return Finding{}, false
+		}
+		end := c.end
+		if end <= 0 {
+			end = c.start
+		}
+		l := nearestLine(f, end, func(l diff.Line) int { return l.OldNo })
+		start := l.OldNo
+		if c.start > 0 && c.start < start {
+			start = nearestLine(f, c.start, func(l diff.Line) int { return l.OldNo }).OldNo
+		}
+		fd = Finding{
+			Path: f.Path, OldPath: f.OldPath, StartLine: start, EndLine: l.OldNo, Side: SideOld,
+			Severity: ParseSeverity(c.severity), Category: normCategory(c.category),
+			Title: strings.TrimSpace(c.title), Body: strings.TrimSpace(c.body), Confidence: clamp01(c.confidence), Source: "llm",
+			lineText: l.Text,
+		}
+	} else {
+		var ok bool
+		if fd, ok = validateLines(f, c); !ok {
+			line := max(c.end, c.start)
+			old := slices.ContainsFunc(f.Hunks, func(h diff.Hunk) bool {
+				return slices.ContainsFunc(h.Lines, func(l diff.Line) bool { return l.Kind == diff.Del && l.OldNo == line })
+			})
+			if !old && !ParseSeverity(c.severity).AtLeast(Major) {
+				return Finding{}, false
+			}
+			no := func(l diff.Line) int { return l.NewNo }
+			if old {
+				no = func(l diff.Line) int { return l.OldNo }
+			}
+			c.start, c.end, c.suggest = 0, anchorNear(f, line, no), ""
+			if fd, ok = validateLines(f, c); !ok {
+				return Finding{}, false
+			}
+		}
+	}
+	fd.removal = true
+	question := strings.EqualFold(strings.TrimSpace(c.kind), KindQuestion)
+	fd.Severity, fd.Kind = ParseSeverity(c.severity), ""
+	if question && !fd.removesSecurity() {
+		fd.Kind = KindQuestion
+		if fd.Severity.AtLeast(Major) {
+			fd.Severity = Minor
+		}
+	}
+	return fd, true
+}
+
+// nearestLine is the diff line whose number is closest to line; lines
+// numbered 0 (not on that side) don't count.
+func nearestLine(f *diff.File, line int, no func(diff.Line) int) diff.Line {
+	var best diff.Line
+	dist := -1
+	for _, h := range f.Hunks {
+		for _, l := range h.Lines {
+			if n := no(l); n > 0 {
+				if d := max(n-line, line-n); dist < 0 || d < dist {
+					best, dist = l, d
+				}
+			}
+		}
+	}
+	return best
+}
+
+// anchorNear is the new-side line next to the diff line closest to line.
+func anchorNear(f *diff.File, line int, no func(diff.Line) int) int {
+	target := nearestLine(f, line, no)
+	if target.NewNo > 0 {
+		return target.NewNo
+	}
+	for _, h := range f.Hunks {
+		i := slices.Index(h.Lines, target)
+		if i < 0 {
+			continue
+		}
+		for d := 1; d < len(h.Lines); d++ {
+			for _, k := range []int{i + d, i - d} {
+				if k >= 0 && k < len(h.Lines) && h.Lines[k].NewNo > 0 {
+					return h.Lines[k].NewNo
+				}
+			}
+		}
+	}
+	return 0
+}
+
+// removedCode identifies the removed code a finding is about: the removed
+// lines around it, so that a review can tell when they are back.
+func removedCode(files []diff.File, f Finding) (hash string, n int) {
+	for i := range files {
+		if files[i].Path != f.Path {
+			continue
+		}
+		var got []string
+		for _, h := range files[i].Hunks {
+			if f.Side != SideOld && (f.EndLine < h.NewStart || f.EndLine >= h.NewStart+max(h.NewLines, 1)) {
+				continue
+			}
+			for _, l := range removedRun(h, f) {
+				got = append(got, l.Text)
+			}
+		}
+		if code := normCode(got); len(code) > 0 {
+			return codeHash(code), len(code)
+		}
+	}
+	return "", 0
+}
+
+// removedRun is the removed lines a finding in h is about: its own with two
+// either side in a deleted file, else the run of removed lines closest to it.
+func removedRun(h diff.Hunk, f Finding) []diff.Line {
+	if f.Side == SideOld {
+		var out []diff.Line
+		for _, l := range h.Lines {
+			if l.OldNo >= f.StartLine-2 && l.OldNo <= f.EndLine+2 {
+				out = append(out, l)
+			}
+		}
+		return out
+	}
+	at := slices.IndexFunc(h.Lines, func(l diff.Line) bool { return l.NewNo == f.EndLine })
+	var best []diff.Line
+	dist := -1
+	for i := 0; i < len(h.Lines); i++ {
+		if h.Lines[i].Kind != diff.Del {
+			continue
+		}
+		j := i
+		for j < len(h.Lines) && h.Lines[j].Kind == diff.Del {
+			j++
+		}
+		if d := max(i-at, at-j+1); dist < 0 || d < dist {
+			best, dist = h.Lines[i:j], d
+		}
+		i = j
+	}
+	return best
+}

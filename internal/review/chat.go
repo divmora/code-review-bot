@@ -24,7 +24,7 @@ func (e *Engine) Answer(ctx context.Context, pr *vcs.PR, files []diff.File, rc c
 		if skipReason(f, &rc) != "" {
 			continue
 		}
-		block := fmt.Sprintf("--- %s (%s)\n%s\n", f.Path, f.Status, f.Annotated())
+		block := fmt.Sprintf("--- %s (%s)\n%s\n", f.Path, f.Status, annotated(f, f.Hunks))
 		if used+len(block) > budget {
 			omitted++
 			continue

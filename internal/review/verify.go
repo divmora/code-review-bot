@@ -154,7 +154,7 @@ func keysOf[V any](m map[string]V) map[string]bool {
 
 // verify runs the verification pass over model findings. Deterministic
 // findings (secret scan) are never sent. On error the findings are kept.
-func (e *Engine) verify(ctx context.Context, res *Result, in Input, byPath map[string]*diff.File, contents map[string]string, xf *crossFile, sh *sharedLayout, findings []Finding) []Finding {
+func (e *Engine) verify(ctx context.Context, res *Result, in Input, byPath map[string]*diff.File, contents, notes map[string]string, xf *crossFile, sh *sharedLayout, findings []Finding) []Finding {
 	var candidates []int
 	for i, f := range findings {
 		if f.Source == "llm" {
@@ -177,7 +177,7 @@ func (e *Engine) verify(ctx context.Context, res *Result, in Input, byPath map[s
 	if sh != nil {
 		out, usage, partial, err = e.verifyShared(ctx, res, in, byPath, sh, findings, candidates)
 	} else {
-		out, usage, err = e.verifyPerStep(ctx, res, in, byPath, contents, xf, findings, candidates, verifier)
+		out, usage, err = e.verifyPerStep(ctx, res, in, byPath, contents, notes, xf, findings, candidates, verifier)
 	}
 	if err != nil {
 		res.Verification = &Verification{Model: verifier.Name(), Error: err.Error()}
@@ -204,8 +204,10 @@ func (e *Engine) verify(ctx context.Context, res *Result, in Input, byPath map[s
 			// Whether a disputed major or critical finding is dropped or kept
 			// as a question depends on verify_can_drop; see canDrop.
 			if !canDrop(e.Limits.VerifyCanDrop, original, vd.Verdict, float64(vd.Confidence)) {
-				f.Kind = KindQuestion
-				f.Severity = Minor
+				if !f.removesSecurity() {
+					f.Kind = KindQuestion
+					f.Severity = Minor
+				}
 				if r := strings.TrimSpace(vd.Reason); r != "" {
 					f.Body += "\n\n_A second review disputes this: " + r + " Please confirm._"
 				}
@@ -220,6 +222,10 @@ func (e *Engine) verify(ctx context.Context, res *Result, in Input, byPath map[s
 			}
 			v.Removed = append(v.Removed, RemovedFinding{Path: f.Path, Line: f.EndLine, Title: f.Title, Was: original, Reason: reason})
 		case "question":
+			if f.removesSecurity() {
+				v.Confirmed++ // stays an issue, see removesSecurity
+				break
+			}
 			f.Kind = KindQuestion
 			if severityRank[f.Severity] > severityRank[Minor] {
 				f.Severity = Minor // a question is not a defect until answered
@@ -262,7 +268,7 @@ func (e *Engine) verify(ctx context.Context, res *Result, in Input, byPath map[s
 
 // verifyPerStep is the verification call of the per-step layout: one call
 // over the files with candidates, with its own system prompt.
-func (e *Engine) verifyPerStep(ctx context.Context, res *Result, in Input, byPath map[string]*diff.File, contents map[string]string, xf *crossFile, findings []Finding, candidates []int, verifier llm.Client) (verifyOutput, llm.Usage, error) {
+func (e *Engine) verifyPerStep(ctx context.Context, res *Result, in Input, byPath map[string]*diff.File, contents, notes map[string]string, xf *crossFile, findings []Finding, candidates []int, verifier llm.Client) (verifyOutput, llm.Usage, error) {
 	files := map[string]bool{}
 	for _, i := range candidates {
 		files[findings[i].Path] = true
@@ -281,9 +287,9 @@ func (e *Engine) verifyPerStep(ctx context.Context, res *Result, in Input, byPat
 		if f == nil {
 			continue
 		}
-		block := fileBlock(f, f.Hunks, append(in.Repo.InstructionsFor(f.Path), nestedFor(in.Guidelines, f.Path)...), e.contextBlock(contents[f.Path], f.Hunks), "")
+		block := fileBlock(f, f.Hunks, append(in.Repo.InstructionsFor(f.Path), nestedFor(in.Guidelines, f.Path)...), notes[f.Path]+e.contextBlock(contents[f.Path], f.Hunks), "")
 		if b.Len()+len(block) > budget {
-			block = fileBlock(f, f.Hunks, nil, "", "")
+			block = fileBlock(f, f.Hunks, nil, notes[f.Path], "")
 			if b.Len()+len(block) > budget {
 				continue
 			}

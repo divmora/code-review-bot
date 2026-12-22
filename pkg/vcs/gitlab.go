@@ -1,6 +1,7 @@
 package vcs
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -218,6 +219,7 @@ type glNote struct {
 	Position *struct {
 		NewPath string `json:"new_path"`
 		NewLine int    `json:"new_line"`
+		OldLine int    `json:"old_line"`
 	} `json:"position"`
 }
 
@@ -259,7 +261,7 @@ func (g *GitLabClient) BotState(ctx context.Context, pr *PR) (*BotState, error) 
 				}
 				collectFingerprints(n.Body, st.Fingerprints)
 				if n.Position != nil {
-					if pc, ok := parsePosted(n.Position.NewPath, n.Position.NewLine, n.Body); ok {
+					if pc, ok := parsePosted(n.Position.NewPath, cmp.Or(n.Position.NewLine, n.Position.OldLine), n.Body); ok {
 						pc.Resolved = n.Resolved
 						st.Comments = append(st.Comments, pc)
 					}
@@ -282,10 +284,14 @@ func (g *GitLabClient) PostInline(ctx context.Context, pr *PR, _ string, comment
 			"head_sha":      pr.HeadSHA,
 			"old_path":      firstNonEmpty(c.OldPath, c.Path),
 			"new_path":      c.Path,
-			"new_line":      c.Line,
 		}
-		if c.OldLine > 0 {
-			pos["old_line"] = c.OldLine
+		if c.OldSide {
+			pos["old_line"] = c.Line // a removed line: GitLab wants no new_line
+		} else {
+			pos["new_line"] = c.Line
+			if c.OldLine > 0 {
+				pos["old_line"] = c.OldLine
+			}
 		}
 		var d struct {
 			Notes []struct {
