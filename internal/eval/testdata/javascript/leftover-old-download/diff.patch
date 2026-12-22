@@ -1,0 +1,14 @@
+diff --git a/web/statements/download.js b/web/statements/download.js
+index 9ce5ef0..37d7475 100644
+--- a/web/statements/download.js
++++ b/web/statements/download.js
+@@ -1,7 +1,7 @@
+ import { api } from "../api";
+-import { saveWithAnchor } from "../download";
++import { saveFile } from "../download";
+ 
+ export async function downloadStatement(accountId, month) {
+   const file = await api.get(`/accounts/${accountId}/statements/${month}`);
+-  saveWithAnchor(file.blob, `statement-${month}.pdf`);
++  saveFile(file.blob, `statement-${month}.pdf`);
+ }

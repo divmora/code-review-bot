@@ -1,0 +1,11 @@
+title: "Fix downloads that do nothing inside the mobile app"
+description: |
+  `saveWithAnchor` has no effect in the app's web view, so downloads there did nothing. Use
+  `saveFile`, which hands the file to the app.
+language: javascript
+expect:
+  - id: payouts-still-old
+    path: web/statements/download.js
+    start_line: 2
+    end_line: 6
+    note: web/payouts/download.js still uses saveWithAnchor, so that download still fails in the app.

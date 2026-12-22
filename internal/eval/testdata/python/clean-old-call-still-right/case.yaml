@@ -1,0 +1,4 @@
+title: "Don't reveal which emails have an account"
+description: |
+  The password reset page answered 404 for an unknown email. It now gives the same answer either way.
+language: python

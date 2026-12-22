@@ -1,0 +1,16 @@
+diff --git a/app/reset.py b/app/reset.py
+index 9816ec9..fa1cafa 100644
+--- a/app/reset.py
++++ b/app/reset.py
+@@ -1,7 +1,8 @@
+-from app.users import find_user
++from app.users import find_user_or_none
+ 
+ 
+ def reset_password(request):
+-    user = find_user(request.email)
+-    user.send_reset_link()
++    user = find_user_or_none(request.email)
++    if user is not None:
++        user.send_reset_link()
+     return {"ok": True}
