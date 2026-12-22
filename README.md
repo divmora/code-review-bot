@@ -249,7 +249,7 @@ A second, skeptical **verification pass** (`review.verify`, on by default; one e
 
 The summary reports what the pass changed.
 
-Models vary from run to run. `review.passes: 2` (or 3) reviews each batch independently that many times and keeps the union of the findings, merged and then verified, at the cost of one more reviewer call per batch per pass. Findings already posted by an earlier run go through verification again too, so a speculative one cannot keep lowering the scores. Scores follow the remaining findings: a dimension stays within the band of its worst remaining issue (see above), so questions and findings the verifier removed never pull a score down. The reviewer is told to ask (not accuse) when a change loosens a check, saying what now passes that used to fail, and to back every security finding with input an attacker controls in the current code.
+Models vary from run to run. `review.passes: 2` (or 3) reviews each batch independently that many times and keeps the union of the findings, merged and then verified, at the cost of one more reviewer call per batch per pass. With the shared prompt layout the passes of a batch run one after the other, so a model that caches prompts reads the batch back instead of paying for it again. Findings already posted by an earlier run go through verification again too, so a speculative one cannot keep lowering the scores. Scores follow the remaining findings: a dimension stays within the band of its worst remaining issue (see above), so questions and findings the verifier removed never pull a score down. The reviewer is told to ask (not accuse) when a change loosens a check, saying what now passes that used to fail, and to back every security finding with input an attacker controls in the current code.
 
 ## Approving pull requests
 
@@ -357,7 +357,7 @@ or pass them in `CODEREVIEW_OVERRIDES` (`"learnings": [{"text": "...", "path": "
 
 ## Context for large files
 
-Files up to `review.full_file_max_lines` (800) are sent whole. Larger files are sent as numbered excerpts of `review.context_lines` (60) lines around each change, so the model sees nearby definitions instead of a bare hunk.
+Files up to `review.full_file_max_lines` (800) are sent whole (a new file once, as its diff). Larger files are sent as numbered excerpts of `review.context_lines` (60) lines around each change, so the model sees nearby definitions instead of a bare hunk.
 
 ## Commit messages
 
@@ -368,7 +368,8 @@ The reviewer and the verifier also read the messages of the PR's commits, so a c
 Many bugs live in files the PR doesn't touch: a changed signature or return value whose callers weren't updated, or a call into code whose contract the change gets wrong. So the reviewer and the verifier also get related code from other files, within the token budget:
 
 - **callers**: call sites (with their surrounding function) of the functions, methods and types the change defines or edits, up to `review.cross_file.max_call_sites` (3) each, from different files first and non-test code first;
-- **definitions**: the functions the added lines call that are defined elsewhere, with their doc comment and body.
+- **definitions**: the functions the added lines call that the prompt doesn't show, with their doc comment and body: in other files, in changed files of another batch, or in the part of a large file that is left out;
+- **leftovers**: when the change replaces a call or a text (a retired function, a label), up to 4 of the places that still use the old one. If they need the same change, the bot reports it on the changed line.
 
 Symbols are found with patterns for Go, Python, JavaScript/TypeScript, Java, Kotlin, C#, Rust, Ruby and PHP and looked up with `git grep`, so this needs a git checkout that has the PR's head commit: `review --local` uses the repository, and other reviews use the working directory when it has that commit (or else the base commit, leaving out files the PR changes). GitLab CI and Bitbucket Pipelines jobs run in such a checkout. The GitHub Action installs the CLI without a checkout; to get cross-file context there, add `actions/checkout` with `ref: ${{ github.event.pull_request.head.sha }}` before it, and give the action its config through `config:` or `CODEREVIEW_CONFIG_YAML`, never a `codereview.yaml` in the checkout. Without a checkout the review runs as before, and the JSON result's `cross_file.note` says why.
 

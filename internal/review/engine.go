@@ -302,6 +302,7 @@ type unit struct {
 	text   string
 	tokens int
 	hunks  []diff.Hunk // the file's hunks in this unit
+	vis    visible     // the lines of the new file that text shows
 }
 
 func estimateTokens(s string) int { return len(s)/4 + 1 }
@@ -403,7 +404,7 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 		notes[p] += n
 	}
 	units := e.buildUnits(in, files, contents, notes)
-	batches := pack(units, e.Limits.BatchTokens, linkGroups(files))
+	batches := pack(units, e.Limits.BatchTokens-xf.reserve(e.Limits.BatchTokens), linkGroups(files))
 	log.Info("reviewing", "files", len(files), "batches", len(batches), "model", e.LLM.Name())
 
 	system := buildSystem(in.Repo, in.Guidelines)
@@ -441,31 +442,48 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 		}
 		return l
 	}
-	first := 0
-	if sh != nil && len(results) > 1 {
+	run := func(jobs []int) {
+		sem := make(chan struct{}, max(e.Limits.Concurrency, 1))
+		var wg sync.WaitGroup
+		for _, j := range jobs {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				i, pass := j/passes, j%passes
+				select {
+				case sem <- struct{}{}:
+				case <-ctx.Done():
+					results[j].fails = []batchFail{{units: batches[i], err: ctx.Err()}}
+					return
+				}
+				defer func() { <-sem }()
+				results[j] = e.reviewUnits(ctx, system, prHeader, xf, sh, batches[i], pass, label(i, pass))
+			}()
+		}
+		wg.Wait()
+	}
+	if sh == nil {
+		jobs := make([]int, len(results))
+		for j := range jobs {
+			jobs[j] = j
+		}
+		run(jobs)
+	} else {
 		// The first call writes the prefix to the cache; started together,
-		// the others would each write it too.
-		results[0] = e.reviewUnits(ctx, system, prHeader, xf, sh, batches[0], 0, label(0, 0))
-		first = 1
-	}
-	sem := make(chan struct{}, max(e.Limits.Concurrency, 1))
-	var wg sync.WaitGroup
-	for j := first; j < len(results); j++ {
-		i, pass, b := j/passes, j%passes, batches[j/passes]
-		wg.Add(1)
-		go func(i, pass int, b []unit) {
-			defer wg.Done()
-			select {
-			case sem <- struct{}{}:
-			case <-ctx.Done():
-				results[i*passes+pass].fails = []batchFail{{units: b, err: ctx.Err()}}
-				return
+		// the others would each write it too. For the same reason a batch's
+		// second pass waits for its first: it then reads the whole batch
+		// from the cache.
+		run([]int{0})
+		for pass := range passes {
+			var jobs []int
+			for i := range batches {
+				if j := i*passes + pass; j > 0 {
+					jobs = append(jobs, j)
+				}
 			}
-			defer func() { <-sem }()
-			results[i*passes+pass] = e.reviewUnits(ctx, system, prHeader, xf, sh, b, pass, label(i, pass))
-		}(i, pass, b)
+			run(jobs)
+		}
 	}
-	wg.Wait()
 	if sh != nil && (layout == "" || layout == "auto") && e.LLM != nil {
 		// The model said it caches, but the first call shows no cache use:
 		// later steps would repeat the diff at the full price.
@@ -622,9 +640,9 @@ func (e *Engine) buildUnits(in Input, files []*diff.File, contents, notes map[st
 	var units []unit
 	for _, f := range files {
 		instr := append(in.Repo.InstructionsFor(f.Path), nestedFor(in.Guidelines, f.Path)...)
-		full := fileBlock(f, f.Hunks, instr, notes[f.Path]+e.contextBlock(contents[f.Path], f.Hunks), "")
+		full := fileBlock(f, f.Hunks, instr, notes[f.Path]+e.fileContext(f, contents[f.Path]), "")
 		if t := estimateTokens(full); t <= budget {
-			units = append(units, unit{f, full, t, f.Hunks})
+			units = append(units, unit{f, full, t, f.Hunks, e.shown(f, contents[f.Path])})
 			continue
 		}
 		// Too big: drop full content, then split by hunks.
@@ -635,11 +653,13 @@ func (e *Engine) buildUnits(in Input, files []*diff.File, contents, notes map[st
 				label = fmt.Sprintf("part %d of %d", i+1, len(parts))
 			}
 			// Keep a small window around this part's hunks if it fits.
-			txt := fileBlock(f, hs, instr, notes[f.Path]+excerptBlock(contents[f.Path], hs, 15), label)
+			n := 15
+			txt := fileBlock(f, hs, instr, notes[f.Path]+excerptBlock(contents[f.Path], hs, n), label)
 			if estimateTokens(txt) > budget {
+				n = 0
 				txt = fileBlock(f, hs, instr, notes[f.Path], label)
 			}
-			units = append(units, unit{f, txt, estimateTokens(txt), hs})
+			units = append(units, unit{f, txt, estimateTokens(txt), hs, visible{spans: spansAround(lineCount(contents[f.Path]), hs, n)}})
 		}
 	}
 	return units
@@ -718,6 +738,36 @@ func finishPiece(h diff.Hunk) diff.Hunk {
 	return h
 }
 
+// addedWhole reports whether f is a new file whose diff is its whole
+// content: showing the content too would send every line twice.
+func addedWhole(f *diff.File, content string) bool {
+	return f.Status == diff.Added && content != "" && f.AddedCount() == lineCount(content)
+}
+
+func lineCount(content string) int {
+	if content == "" {
+		return 0
+	}
+	return strings.Count(strings.TrimSuffix(content, "\n"), "\n") + 1
+}
+
+// fileContext is the context shown with a file's diff.
+func (e *Engine) fileContext(f *diff.File, content string) string {
+	if addedWhole(f, content) {
+		return ""
+	}
+	return e.contextBlock(content, f.Hunks)
+}
+
+// shown is the part of the new file that fileContext and the diff show.
+func (e *Engine) shown(f *diff.File, content string) visible {
+	n := lineCount(content)
+	if addedWhole(f, content) || n > 0 && n <= e.Limits.FullFileMaxLines {
+		return visible{all: true}
+	}
+	return visible{spans: spansAround(n, f.Hunks, e.Limits.ContextLines)}
+}
+
 // contextBlock renders the new file for context: whole when it is small,
 // otherwise numbered excerpts around the hunks.
 func (e *Engine) contextBlock(content string, hunks []diff.Hunk) string {
@@ -744,39 +794,45 @@ func excerptBlock(content string, hunks []diff.Hunk, n int) string {
 		return ""
 	}
 	lines := strings.Split(strings.TrimSuffix(content, "\n"), "\n")
-	type span struct{ from, to int } // 1-based, inclusive
-	var spans []span
-	for _, h := range hunks {
-		from := max(1, h.NewStart-n)
-		to := min(len(lines), h.NewStart+max(h.NewLines, 1)-1+n)
-		if from > to {
-			continue
-		}
-		if k := len(spans) - 1; k >= 0 && from <= spans[k].to+1 {
-			spans[k].to = max(spans[k].to, to)
-			continue
-		}
-		spans = append(spans, span{from, to})
-	}
+	spans := spansAround(len(lines), hunks, n)
 	if len(spans) == 0 {
 		return ""
 	}
 	var b strings.Builder
 	ranges := make([]string, len(spans))
 	for i, sp := range spans {
-		ranges[i] = fmt.Sprintf("%d-%d", sp.from, sp.to)
+		ranges[i] = fmt.Sprintf("%d-%d", sp[0], sp[1])
 	}
 	fmt.Fprintf(&b, "<context_excerpt total_lines=\"%d\" ranges=\"%s\">\n", len(lines), strings.Join(ranges, ","))
 	for i, sp := range spans {
 		if i > 0 {
 			b.WriteString("  ... |\n")
 		}
-		for ln := sp.from; ln <= sp.to; ln++ {
+		for ln := sp[0]; ln <= sp[1]; ln++ {
 			fmt.Fprintf(&b, "%5d | %s\n", ln, lines[ln-1])
 		}
 	}
 	b.WriteString("</context_excerpt>\n")
 	return b.String()
+}
+
+// spansAround are the line ranges (1-based, inclusive) within n lines of the
+// hunks' new sides, overlapping ones merged, in a file of total lines.
+func spansAround(total int, hunks []diff.Hunk, n int) [][2]int {
+	var spans [][2]int
+	for _, h := range hunks {
+		from := max(1, h.NewStart-n)
+		to := min(total, h.NewStart+max(h.NewLines, 1)-1+n)
+		if from > to {
+			continue
+		}
+		if k := len(spans) - 1; k >= 0 && from <= spans[k][1]+1 {
+			spans[k][1] = max(spans[k][1], to)
+			continue
+		}
+		spans = append(spans, [2]int{from, to})
+	}
+	return spans
 }
 
 func fileBlock(f *diff.File, hunks []diff.Hunk, instr []string, content, part string) string {

@@ -290,13 +290,16 @@ func (e *Engine) verifyPerStep(ctx context.Context, res *Result, in Input, byPat
 	b.WriteString(changeContext(in, res))
 	budget := e.Limits.BatchTokens * 4
 	var sent []string
+	vis := map[string]visible{}
 	for _, p := range sortedKeys(files) {
 		f := byPath[p]
 		if f == nil {
 			continue
 		}
-		block := fileBlock(f, f.Hunks, append(in.Repo.InstructionsFor(f.Path), nestedFor(in.Guidelines, f.Path)...), notes[f.Path]+e.contextBlock(contents[f.Path], f.Hunks), "")
+		block := fileBlock(f, f.Hunks, append(in.Repo.InstructionsFor(f.Path), nestedFor(in.Guidelines, f.Path)...), notes[f.Path]+e.fileContext(f, contents[f.Path]), "")
+		shown := e.shown(f, contents[f.Path])
 		if b.Len()+len(block) > budget {
+			shown = visible{spans: spansAround(lineCount(contents[f.Path]), f.Hunks, 0)}
 			block = fileBlock(f, f.Hunks, nil, notes[f.Path], "")
 			if b.Len()+len(block) > budget {
 				continue
@@ -304,6 +307,7 @@ func (e *Engine) verifyPerStep(ctx context.Context, res *Result, in Input, byPat
 		}
 		b.WriteString(block)
 		sent = append(sent, p)
+		vis[p] = shown
 	}
 	// Other changed files, and their added lines that name what a finding
 	// names: a finding about something "missing" may be wrong because
@@ -322,11 +326,7 @@ func (e *Engine) verifyPerStep(ctx context.Context, res *Result, in Input, byPat
 	extra += evidenceBlock(cands, all, max(4000, (budget-b.Len()-len(extra))/3))
 	// Related code from other files can confirm a finding (a caller left
 	// behind) or disprove it (the callee already handles the case).
-	skip := map[string]bool{}
-	for _, p := range sent {
-		skip[p] = true
-	}
-	b.WriteString(xf.block(sent, skip, (budget-b.Len()-len(extra))/4))
+	b.WriteString(xf.block(sent, vis, (budget-b.Len()-len(extra))/4))
 	b.WriteString(extra)
 	b.WriteString("\n<candidate_findings>\n")
 	for n, i := range candidates {
