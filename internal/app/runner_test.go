@@ -124,6 +124,8 @@ func (g *fakeGitHub) handler(t *testing.T) http.Handler {
 			}
 			g.approvals++
 			_, _ = io.WriteString(w, `{}`)
+		case r.Method == "GET" && p == "/repos/o/r/pulls/7/commits":
+			_, _ = io.WriteString(w, `[{"sha":"head1","commit":{"message":"feat: A panics until B lands"},"parents":[{}]}]`)
 		case r.Method == "GET" && p == "/user":
 			_, _ = io.WriteString(w, `{"login":"review-bot"}`)
 		case r.Method == "GET" && p == "/repos/o/r/pulls/7/files" && g.files != "":
@@ -255,8 +257,11 @@ func TestGitHubEndToEnd(t *testing.T) {
 	if !strings.Contains((*prompts)[0], "Never panic in library code") && !strings.Contains((*prompts)[0], "app.go") {
 		t.Errorf("prompt missing context")
 	}
-	if strings.Contains((*prompts)[0], "go.sum") {
+	if strings.Contains((*prompts)[0], `<file path="go.sum"`) {
 		t.Errorf("lockfile sent to model")
+	}
+	if !strings.Contains((*prompts)[0], "- go.sum (") || !strings.Contains((*prompts)[0], "- feat: A panics until B lands") {
+		t.Errorf("the skipped lockfile's name or the commit messages did not reach the model")
 	}
 	if !strings.Contains((*prompts)[0], "Library code must never panic") {
 		t.Errorf("AGENTS.md rules did not reach the model")
@@ -463,6 +468,8 @@ func TestBitbucketEndToEnd(t *testing.T) {
 			w.WriteHeader(404)
 		case r.Method == "GET" && p == "/user":
 			w.WriteHeader(403) // repository access tokens have no user: fall back to @codereview
+		case r.Method == "GET" && p == "/repositories/acme/web/pullrequests/7/commits":
+			w.WriteHeader(500) // the review goes on without the messages
 		case r.Method == "GET" && p == "/repositories/acme/web/pullrequests/7/comments":
 			_, _ = io.WriteString(w, `{"values":[]}`)
 		case r.Method == "POST" && p == "/repositories/acme/web/pullrequests/7/comments":

@@ -118,6 +118,8 @@ my-cases/
 title: Round invoice totals            # the PR title the model sees
 description: |                         # optional PR description
   Rounds totals to cents before tax.
+commits:                               # optional: the PR's commit messages, oldest first
+  - "fix: round totals to cents"
 language: go                           # optional, for reports
 expect:                                # bugs a good review must report; empty = clean diff
   - id: rounding-before-tax            # unique within the case

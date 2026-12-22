@@ -154,8 +154,8 @@ func TestRunValidatesAndRanks(t *testing.T) {
 	if !strings.Contains(user, "    5 + | \tprintln(x)") || !strings.Contains(user, "feat: load") {
 		t.Errorf("prompt missing diff/PR context:\n%s", user)
 	}
-	if strings.Contains(user, "go.sum") {
-		t.Errorf("lockfile should not reach the model")
+	if strings.Contains(user, `path="go.sum"`) {
+		t.Errorf("the lockfile's content should not reach the model")
 	}
 
 	md := SummaryMarkdown(res, SummaryOptions{BotName: "bot", Posted: 3, Commands: true})

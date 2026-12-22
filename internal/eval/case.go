@@ -4,7 +4,7 @@
 //
 // A case is a directory:
 //
-//	case.yaml   title, description, language, expected and acceptable issues
+//	case.yaml   title, description, commits, language, expected and acceptable issues
 //	diff.patch  a unified diff (git diff output)
 //	files/      optional: full post-change files, sent as context like a real review
 //
@@ -61,12 +61,14 @@ func (i Issue) end() int { return max(i.EndLine, i.StartLine) }
 
 // Case is one benchmark entry.
 type Case struct {
-	Name        string  `yaml:"-" json:"name"` // directory path
-	Title       string  `yaml:"title" json:"title"`
-	Description string  `yaml:"description,omitempty" json:"description,omitempty"`
-	Language    string  `yaml:"language,omitempty" json:"language,omitempty"`
-	Expect      []Issue `yaml:"expect,omitempty" json:"expect,omitempty"`
-	Acceptable  []Issue `yaml:"acceptable,omitempty" json:"acceptable,omitempty"`
+	Name        string `yaml:"-" json:"name"` // directory path
+	Title       string `yaml:"title" json:"title"`
+	Description string `yaml:"description,omitempty" json:"description,omitempty"`
+	// Commits are the messages of the PR's commits, oldest first.
+	Commits    []string `yaml:"commits,omitempty" json:"commits,omitempty"`
+	Language   string   `yaml:"language,omitempty" json:"language,omitempty"`
+	Expect     []Issue  `yaml:"expect,omitempty" json:"expect,omitempty"`
+	Acceptable []Issue  `yaml:"acceptable,omitempty" json:"acceptable,omitempty"`
 
 	Files []diff.File       `yaml:"-" json:"-"`
 	Patch string            `yaml:"-" json:"-"`

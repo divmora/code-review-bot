@@ -1,0 +1,16 @@
+diff --git a/app/Reports/OfficeReport.php b/app/Reports/OfficeReport.php
+index d180987..84ed0c0 100644
+--- a/app/Reports/OfficeReport.php
++++ b/app/Reports/OfficeReport.php
+@@ -11,4 +11,11 @@ class OfficeReport
+     {
+         return DB::select('SELECT id, name, district FROM offices ORDER BY name');
+     }
++
++    public function byDistrict(Request $request)
++    {
++        $district = $request->input('district');
++
++        return DB::select("SELECT id, name, district FROM offices WHERE district = '$district' ORDER BY name");
++    }
+ }

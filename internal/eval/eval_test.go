@@ -253,7 +253,7 @@ func TestRunScoresModels(t *testing.T) {
 	if m.Expected != expected || m.Found != expected-1 || m.FailedRuns != 1 || m.JSONFailures != 1 {
 		t.Fatalf("model %+v", m)
 	}
-	if m.FalsePositives != 1 || m.CleanFalsePositives != 1 || m.CleanRuns != 5 {
+	if m.FalsePositives != 1 || m.CleanFalsePositives != 1 || m.CleanRuns != 6 {
 		t.Fatalf("false positives: %+v", m)
 	}
 	if m.StructuredOutput != "forced_tool" || m.Calls != int(o.calls.Load()) || m.InputTokens == 0 {
