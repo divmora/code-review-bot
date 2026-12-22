@@ -79,7 +79,7 @@ func TestBuildDiagram(t *testing.T) {
 		t.Errorf("a participant outside the diff is inferred: %+v", billing)
 	}
 	m := d.Mermaid
-	for _, want := range []string{"sequenceDiagram", `participant P1 as "OrderController"`, `participant P4 as "orders table"`, `"Billing (inferred)"`,
+	for _, want := range []string{"sequenceDiagram", "participant P1 as OrderController\n", "participant P4 as orders table\n", "as Billing (inferred)\n",
 		"rect rgba(255, 196, 0, 0.18)", "P1->>P2: create(order)", "Note right of P3: ⚠ major service/orders.go:12 no rollback", "P3->>P4: INSERT"} {
 		if !strings.Contains(m, want) {
 			t.Errorf("mermaid lacks %q:\n%s", want, m)
@@ -126,7 +126,7 @@ func TestDiagramLabelsAreSafe(t *testing.T) {
 		t.Fatal("no diagram")
 	}
 	for _, line := range strings.Split(d.Mermaid, "\n")[1:] {
-		body := strings.ReplaceAll(strings.TrimSpace(line), "->>", "") // the arrow itself
+		body := strings.NewReplacer("->>", "", "<br/>", "").Replace(strings.TrimSpace(line)) // the arrow and the renderer's own line breaks
 		if strings.HasPrefix(strings.TrimSpace(line), "/") {
 			t.Errorf("a line starts with a quick action: %q", line)
 		}
@@ -149,6 +149,34 @@ func TestDiagramLabelsAreSafe(t *testing.T) {
 		if !known && body != "end" {
 			t.Errorf("unexpected statement %q", body)
 		}
+	}
+}
+
+// TestDiagramStepText: a long step is kept whole and wrapped between
+// words, and only a very long one is cut.
+func TestDiagramStepText(t *testing.T) {
+	long := "Query the orders page and fetch the customer names ordered by name for the dropdown"
+	if got := wrapLabel(long, 40); got != "Query the orders page and fetch the<br/>customer names ordered by name for the<br/>dropdown" {
+		t.Errorf("wrapped: %q", got)
+	}
+	if got := wrapLabel(strings.Repeat("a", 50)+" b", 40); got != strings.Repeat("a", 50)+"<br/>b" {
+		t.Errorf("a long word stays whole: %q", got)
+	}
+	if got := wrapLabel("", 40); got != "" {
+		t.Errorf("empty: %q", got)
+	}
+	var out diagramOutput
+	in := `{"kind":"sequence","participants":[{"id":"a","label":"A","source":"external:service"},{"id":"b","label":"B","source":"external:db"}],
+		"steps":[{"from":"a","to":"b","text":"` + long + `"},{"from":"b","to":"a","text":"` + strings.Repeat("word ", 40) + `"}]}`
+	if err := json.Unmarshal([]byte(in), &out); err != nil {
+		t.Fatal(err)
+	}
+	d := buildDiagram(out, nil, nil, "")
+	if d == nil || d.Steps[0].Text != long || strings.Contains(d.Steps[0].Text, "<br/>") {
+		t.Fatalf("the step's data is whole and unwrapped: %+v", d)
+	}
+	if !strings.Contains(d.Mermaid, "P1->>P2: Query the orders page and fetch the<br/>customer names ordered") || !strings.HasSuffix(d.Mermaid, "…") {
+		t.Errorf("mermaid:\n%s", d.Mermaid)
 	}
 }
 

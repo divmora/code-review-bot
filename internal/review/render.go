@@ -373,7 +373,7 @@ func SummaryMarkdown(res *Result, opts SummaryOptions) string {
 
 	if opts.Commands {
 		bot := firstNonEmpty(opts.BotName, "codereview")
-		fmt.Fprintf(&b, "---\n<sub>💬 Commands: `@%[1]s review` (new changes) · `@%[1]s full review` · `@%[1]s help` · or ask `@%[1]s <question>`</sub>\n\n", bot)
+		fmt.Fprintf(&b, "---\n<sub>💬 Commands: `@%[1]s review` (new changes) · `@%[1]s full review` · `@%[1]s diagram` · `@%[1]s help` · or ask `@%[1]s <question>`</sub>\n\n", bot)
 	} else {
 		b.WriteString("---\n<sub>Reviewed by code-review-bot</sub>\n\n")
 	}

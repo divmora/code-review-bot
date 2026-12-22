@@ -37,7 +37,8 @@ const (
 	maxParticipants = 15
 	maxSteps        = 30
 	maxLabel        = 40
-	maxStepText     = 60
+	maxStepText     = 120
+	stepLine        = 40 // step text wraps at about this width
 )
 
 // Diagram is a drawn flow: what the model returned, checked, and the
@@ -200,7 +201,7 @@ var diagramSchema = &llm.Schema{
 					"properties": map[string]any{
 						"from":    map[string]any{"type": "string"},
 						"to":      map[string]any{"type": "string"},
-						"text":    map[string]any{"type": "string", "description": "the call or message, a few words"},
+						"text":    map[string]any{"type": "string", "description": "the call or message, a few words, at most 100 characters"},
 						"changed": map[string]any{"type": "boolean", "description": "true when this change adds or alters the step"},
 						"finding": map[string]any{"type": "integer", "description": "the number of a finding at this step, from the list given, or 0"},
 					},
@@ -290,6 +291,29 @@ var (
 	spaces     = regexp.MustCompile(`\s+`)
 	externals  = map[string]bool{"db": true, "queue": true, "http": true, "cache": true, "user": true, "service": true}
 )
+
+// wrapLabel breaks a cleaned label into lines of about width characters
+// with Mermaid's <br/>, between words only: Mermaid doesn't wrap
+// message text itself, so a long step would stretch the whole diagram.
+func wrapLabel(s string, width int) string {
+	var b strings.Builder
+	n := 0
+	for i, w := range strings.Fields(s) {
+		l := len([]rune(w))
+		switch {
+		case i == 0:
+		case n+1+l > width:
+			b.WriteString("<br/>")
+			n = 0
+		default:
+			b.WriteString(" ")
+			n++
+		}
+		b.WriteString(w)
+		n += l
+	}
+	return b.String()
+}
 
 // cleanLabel keeps letters, digits and a few punctuation marks, so a label
 // can't close a Mermaid statement, start a directive or carry markup;
@@ -385,7 +409,8 @@ func buildDiagram(out diagramOutput, changed map[string]bool, findings []string,
 
 // renderMermaid writes the diagram from a fixed set of statements:
 // participant, arrows, rect and Note for sequences; nodes and edges for
-// flowcharts. Labels are already cleaned and are always quoted.
+// flowcharts. Labels are already cleaned. Flowchart labels are quoted;
+// sequence participants aren't, as Mermaid would show the quotes.
 func renderMermaid(d *Diagram) string {
 	var b strings.Builder
 	label := func(p DiagramParticipant) string {
@@ -410,7 +435,7 @@ func renderMermaid(d *Diagram) string {
 				text = strings.TrimSpace(text + " ⚠ " + s.Finding)
 			}
 			if text != "" {
-				fmt.Fprintf(&b, "  %s %s|%s| %s\n", s.From, arrow, q(text), s.To)
+				fmt.Fprintf(&b, "  %s %s|%s| %s\n", s.From, arrow, q(wrapLabel(text, stepLine)), s.To)
 			} else {
 				fmt.Fprintf(&b, "  %s %s %s\n", s.From, arrow, s.To)
 			}
@@ -423,7 +448,7 @@ func renderMermaid(d *Diagram) string {
 		if p.Source == "external" && strings.Contains(strings.ToLower(p.Label), "user") {
 			kw = "actor"
 		}
-		fmt.Fprintf(&b, "  %s %s as %s\n", kw, p.ID, q(label(p)))
+		fmt.Fprintf(&b, "  %s %s as %s\n", kw, p.ID, label(p))
 	}
 	inRect := false
 	for _, s := range d.Steps {
@@ -438,7 +463,7 @@ func renderMermaid(d *Diagram) string {
 		if inRect {
 			indent = "    "
 		}
-		text := s.Text
+		text := wrapLabel(s.Text, stepLine)
 		if text == "" {
 			text = " "
 		}
@@ -446,7 +471,7 @@ func renderMermaid(d *Diagram) string {
 		// out by cleanLabel.
 		fmt.Fprintf(&b, "%s%s->>%s: %s\n", indent, s.From, s.To, text)
 		if s.Finding != "" {
-			fmt.Fprintf(&b, "%sNote right of %s: ⚠ %s\n", indent, s.To, s.Finding)
+			fmt.Fprintf(&b, "%sNote right of %s: ⚠ %s\n", indent, s.To, wrapLabel(s.Finding, stepLine))
 		}
 	}
 	if inRect {

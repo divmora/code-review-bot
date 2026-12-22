@@ -73,7 +73,7 @@ func TestDiagramOnly(t *testing.T) {
 		t.Fatalf("the summary is edited in place: %d", len(gh.patched))
 	}
 	body := gh.patched[0]
-	if !strings.Contains(body, "<summary>🧭 Changed flow</summary>") || !strings.Contains(body, `participant P1 as "Handler A"`) || !strings.Contains(body, "## Walkthrough") ||
+	if !strings.Contains(body, "<summary>🧭 Changed flow</summary>") || !strings.Contains(body, `participant P1 as Handler A`) || !strings.Contains(body, "## Walkthrough") ||
 		!strings.Contains(body, "reviewed_sha=head1") {
 		t.Errorf("summary after diagram-only:\n%s", body)
 	}
