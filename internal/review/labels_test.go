@@ -52,7 +52,7 @@ func TestLabelGlobAndScope(t *testing.T) {
 		{"type::*", "type::bug", true}, {"type::*", "TYPE::Bug", true}, {"type::*", "subtype::bug", false},
 		{"backend", "Backend", true}, {"backend", "backend-api", false}, {"bug::?ogic", "bug::logic", true}, {"a.b", "aXb", false},
 	} {
-		if got := labelGlob(c.p, c.n); got != c.ok {
+		if got := config.LabelGlob(c.p, c.n); got != c.ok {
 			t.Errorf("%s ~ %s: %v", c.p, c.n, got)
 		}
 	}
@@ -88,7 +88,7 @@ func TestFilterLabels(t *testing.T) {
 		{Name: "backend", Reason: "server code"},
 		{Name: "dependency-type::minor", Reason: "bump"},
 	}
-	got, skipped := filterLabels(picked, cands, li, 4)
+	got, skipped, _ := filterLabels(picked, cands, li, labelsConfig(config.LabelsApply))
 	var names []string
 	for _, p := range got {
 		names = append(names, p.Name)
@@ -110,7 +110,9 @@ func TestFilterLabels(t *testing.T) {
 		}
 	}
 	// The limit.
-	if got, skipped := filterLabels(picked, cands, &LabelInput{}, 2); len(got) != 2 || !strings.Contains(skipped[len(skipped)-1].Reason, "limit of 2") {
+	two := labelsConfig(config.LabelsApply)
+	two.Max = 2
+	if got, skipped, _ := filterLabels(picked, cands, &LabelInput{}, two); len(got) != 2 || !strings.Contains(skipped[len(skipped)-1].Reason, "limit of 2") {
 		t.Errorf("max: %+v %+v", got, skipped)
 	}
 }

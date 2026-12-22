@@ -22,12 +22,14 @@ import (
 // IssueLabelState is what the bot's issue comment keeps for the next run.
 type IssueLabelState struct {
 	Picks    []LabelPick `json:"picks,omitempty"`
+	LeftOut  []LabelSkip `json:"left_out,omitempty"`
 	BotAdded []string    `json:"bot_added,omitempty"`
 	// Declined are labels the bot set that a person removed: never set
 	// again on this issue.
 	Declined []string `json:"declined,omitempty"`
 	// Input is a hash of what the picks were made from (title,
-	// description, candidates, instructions): the same input reuses them.
+	// description, candidates, rules, instructions): the same input reuses
+	// them.
 	Input string `json:"input,omitempty"`
 }
 
@@ -49,6 +51,8 @@ type IssueLabelOutput struct {
 	Covered bool
 	// Input is the hash to store with the picks.
 	Input string
+	// Warning: a second question about a broken labels.require rule failed.
+	Warning error
 }
 
 const issueLabelSystem = `You pick labels for an issue from the project's own list.
@@ -65,7 +69,7 @@ const issueLabelSystem = `You pick labels for an issue from the project's own li
 const maxIssueBody = 6000
 
 // issueInputHash identifies what picks are made from.
-func issueInputHash(is *vcs.Issue, cands []labelCandidate, instructions string) string {
+func issueInputHash(is *vcs.Issue, cands []labelCandidate, lc config.Labels) string {
 	h := sha256.New()
 	write := func(s string) {
 		h.Write([]byte(s))
@@ -80,28 +84,51 @@ func issueInputHash(is *vcs.Issue, cands []labelCandidate, instructions string) 
 		if c.suggestOnly {
 			n += "\x01"
 		}
-		names = append(names, n)
+		names = append(names, n+"\x02"+c.Description)
 	}
 	sort.Strings(names)
 	for _, n := range names {
 		write(n)
 	}
-	write(instructions)
+	for _, r := range lc.Rules() {
+		write(r.Parent + "\x03" + strings.Join(r.Companions, "\x03"))
+	}
+	write(lc.Instructions)
 	return hex.EncodeToString(h.Sum(nil))[:32]
 }
 
 // issueCovered: all candidates are scoped and each of their scopes has a
-// label on the issue already, so there's nothing left to pick.
-func issueCovered(cands []labelCandidate, current []string) bool {
+// label on the issue already, so there's nothing left to pick. A companion
+// whose parent is neither set nor open to pick doesn't count.
+func issueCovered(cands []labelCandidate, current []string, rules []config.LabelRule) bool {
 	have := map[string]bool{}
 	for _, l := range current {
 		if s := labelScope(l); s != "" {
 			have[s] = true
 		}
 	}
+	open := func(name string) bool {
+		s := labelScope(name)
+		return s == "" || !have[s]
+	}
+	reach := append(labelSet{}, current...)
 	for _, c := range cands {
-		s := labelScope(c.Name)
-		if s == "" || !have[s] {
+		if open(c.Name) {
+			reach = append(reach, c.Name)
+		}
+	}
+	for _, c := range cands {
+		if !open(c.Name) {
+			continue
+		}
+		companion, reachable := false, false
+		for _, r := range rules {
+			if config.LabelGlobAny(r.Companions, c.Name) {
+				companion = true
+				reachable = reachable || reach.has(r.Parent)
+			}
+		}
+		if !companion || reachable {
 			return false
 		}
 	}
@@ -139,6 +166,7 @@ func issueLabelPrompt(in IssueLabelInput, cands []labelCandidate) string {
 	if s := strings.TrimSpace(in.Labels.Instructions); s != "" {
 		b.WriteString("\nInstructions for labels (from the repository config): " + s + "\n")
 	}
+	b.WriteString(labelRulesPrompt(in.Labels.Rules()))
 	if len(in.Prev) > 0 {
 		names := make([]string, 0, len(in.Prev))
 		for _, p := range in.Prev {
@@ -164,42 +192,23 @@ func (e *Engine) IssueLabels(ctx context.Context, in IssueLabelInput) (*IssueLab
 		lr.Skipped = append(lr.Skipped, LabelSkip{Reason: "no project label matches the allowed patterns"})
 		return out, nil
 	}
-	out.Input = issueInputHash(in.Issue, cands, in.Labels.Instructions)
-	max := in.Labels.Max
-	if max <= 0 {
-		max = 4
-	}
-	var picked []LabelPick
+	out.Input = issueInputHash(in.Issue, cands, in.Labels)
+	li := in.LabelInput
 	switch {
-	case in.PrevSHA != "" && in.PrevSHA == out.Input && in.Prev != nil:
+	case in.PrevSHA != "" && in.PrevSHA == out.Input && (in.Prev != nil || in.PrevLeftOut != nil):
 		// Same issue text and candidates as last time: keep that choice.
-		picked, lr.Reused = in.Prev, true
-	case issueCovered(cands, in.Current):
+		reuseLabels(cands, &li, in.Labels, lr)
+	case issueCovered(cands, in.Current, in.Labels.Rules()):
 		out.Covered = true
 		lr.Reused = true // nothing is removed either
 		lr.Skipped = append(lr.Skipped, LabelSkip{Reason: "the issue already has a label in every scope the patterns cover"})
-		return out, nil
 	default:
-		resp, err := complete(ctx, e.LLM, "labels", llm.Request{
-			System:    issueLabelSystem,
-			Messages:  []llm.Message{{Role: llm.User, Content: issueLabelPrompt(in, cands)}},
-			Schema:    labelSchema,
-			MaxTokens: 1024,
-		})
+		var err error
+		out.Usage, out.Warning, err = e.askLabels(ctx, issueLabelSystem, issueLabelPrompt(in, cands), cands, &li, in.Labels, lr)
 		if err != nil {
 			return out, fmt.Errorf("labels: %w", err)
 		}
-		out.Usage = resp.Usage
-		var res struct {
-			Labels []LabelPick `json:"labels"`
-		}
-		if err := json.Unmarshal(resp.JSON, &res); err != nil {
-			return out, fmt.Errorf("labels: %w", err)
-		}
-		picked = res.Labels
 	}
-	li := in.LabelInput
-	lr.Suggested, lr.Skipped = filterLabels(picked, cands, &li, max)
 	return out, nil
 }
 

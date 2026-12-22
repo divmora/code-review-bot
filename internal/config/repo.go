@@ -83,13 +83,19 @@ type RepoConfig struct {
 // Labels configures label suggestions: off (default), suggest (a line in
 // the walkthrough) or apply (also set on the PR). Only labels the project
 // already has and Allow matches are used; SuggestOnly ones are shown but
-// never set. Patterns are globs ("type::*") or exact names.
+// never set; Deny ones are never used, whatever Allow matches. Patterns are
+// globs ("type::*") or exact names.
 type Labels struct {
-	Mode         string   `yaml:"mode" json:"mode,omitempty"`
-	Allow        []string `yaml:"allow" json:"allow,omitempty"`
-	SuggestOnly  []string `yaml:"suggest_only" json:"suggest_only,omitempty"`
-	Max          int      `yaml:"max" json:"max,omitempty"`
-	Instructions string   `yaml:"instructions" json:"instructions,omitempty"`
+	Mode        string   `yaml:"mode" json:"mode,omitempty"`
+	Allow       []string `yaml:"allow" json:"allow,omitempty"`
+	SuggestOnly []string `yaml:"suggest_only" json:"suggest_only,omitempty"`
+	Deny        []string `yaml:"deny" json:"deny,omitempty"`
+	// Require pairs a label with companions: when a label matching the key
+	// is picked, exactly one label matching each pattern goes with it, and
+	// a companion is never picked without its parent (issue #89).
+	Require      map[string][]string `yaml:"require" json:"require,omitempty"`
+	Max          int                 `yaml:"max" json:"max,omitempty"`
+	Instructions string              `yaml:"instructions" json:"instructions,omitempty"`
 }
 
 // Label modes.
@@ -112,7 +118,19 @@ func (l Labels) validate() error {
 	if l.Max < 0 || l.Max > MaxLabels {
 		return fmt.Errorf("labels.max must be between 0 and %d", MaxLabels)
 	}
-	if len(l.Allow)+len(l.SuggestOnly) > 200 {
+	n := len(l.Allow) + len(l.SuggestOnly) + len(l.Deny)
+	for _, r := range l.Rules() {
+		if strings.TrimSpace(r.Parent) == "" || len(r.Companions) == 0 {
+			return fmt.Errorf("labels.require %q: want a label and at least one companion pattern", r.Parent)
+		}
+		for _, c := range r.Companions {
+			if strings.TrimSpace(c) == "" {
+				return fmt.Errorf("labels.require %q: empty companion pattern", r.Parent)
+			}
+		}
+		n += 1 + len(r.Companions)
+	}
+	if n > 200 {
 		return fmt.Errorf("labels: at most 200 patterns")
 	}
 	if len(l.Instructions) > 4000 {
@@ -131,6 +149,12 @@ func (l *Labels) merge(o Labels) {
 	}
 	if o.SuggestOnly != nil {
 		l.SuggestOnly = o.SuggestOnly
+	}
+	if o.Deny != nil {
+		l.Deny = o.Deny
+	}
+	if o.Require != nil {
+		l.Require = o.Require
 	}
 	if o.Max > 0 {
 		l.Max = o.Max

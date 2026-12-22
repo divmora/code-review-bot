@@ -2,10 +2,8 @@ package review
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 	"sort"
 	"strings"
 
@@ -31,6 +29,9 @@ type LabelInput struct {
 	// Prev are the labels the last review picked, at PrevSHA.
 	Prev    []LabelPick
 	PrevSHA string
+	// PrevLeftOut are the labels that review left out for lack of their
+	// counterpart (labels.require).
+	PrevLeftOut []LabelSkip
 	// CanApply: the host can set labels (not Bitbucket).
 	CanApply bool
 }
@@ -43,9 +44,12 @@ type LabelPick struct {
 	SuggestOnly bool `json:"suggest_only,omitempty"`
 }
 
-// LabelSkip is a label left out, and why.
+// LabelSkip is a label left out, and why. Rule is the reason as a fixed
+// word for programs (LabelNotAllowed and the others); "" when no single
+// label is meant.
 type LabelSkip struct {
 	Label  string `json:"label"`
+	Rule   string `json:"rule,omitempty"`
 	Reason string `json:"reason"`
 }
 
@@ -60,49 +64,17 @@ type LabelResult struct {
 	Skipped []LabelSkip `json:"skipped,omitempty"`
 	// Reused: the same head was labelled before; that choice was kept.
 	Reused bool `json:"reused,omitempty"`
+	// AskedAgain: the first answer broke a labels.require rule, so the
+	// model was asked once more.
+	AskedAgain bool `json:"asked_again,omitempty"`
 }
 
 // LabelState is what the summary keeps for the next review.
 type LabelState struct {
 	Picks    []LabelPick `json:"picks,omitempty"`
+	LeftOut  []LabelSkip `json:"left_out,omitempty"`
 	SHA      string      `json:"sha,omitempty"`
 	BotAdded []string    `json:"bot_added,omitempty"`
-}
-
-// labelGlob matches a label name against a pattern: * any run of
-// characters, ? one; case-insensitive; anything else is literal.
-func labelGlob(pattern, name string) bool {
-	pattern = strings.TrimSpace(pattern)
-	if pattern == "" {
-		return false
-	}
-	if !strings.ContainsAny(pattern, "*?") {
-		return strings.EqualFold(pattern, name)
-	}
-	var b strings.Builder
-	b.WriteString("(?i)^")
-	for _, r := range pattern {
-		switch r {
-		case '*':
-			b.WriteString(".*")
-		case '?':
-			b.WriteString(".")
-		default:
-			b.WriteString(regexp.QuoteMeta(string(r)))
-		}
-	}
-	b.WriteString("$")
-	re, err := regexp.Compile(b.String())
-	return err == nil && re.MatchString(name)
-}
-
-func matchesAny(patterns []string, name string) bool {
-	for _, p := range patterns {
-		if labelGlob(p, name) {
-			return true
-		}
-	}
-	return false
 }
 
 // labelScope is a scoped label's scope ("type" for "type::bug"); "" for
@@ -135,17 +107,18 @@ type labelCandidate struct {
 }
 
 // labelCandidates are the available labels the patterns allow; a label
-// matching suggest_only is suggest-only even if allow matches it too.
+// matching suggest_only is suggest-only even if allow matches it too, and
+// one matching deny is never a candidate.
 func labelCandidates(lc config.Labels, available []vcs.Label) []labelCandidate {
 	var out []labelCandidate
 	for _, l := range available {
-		if vcs.IsScoreLabel(l.Name) {
+		if vcs.IsScoreLabel(l.Name) || config.LabelGlobAny(lc.Deny, l.Name) {
 			continue
 		}
 		switch {
-		case matchesAny(lc.SuggestOnly, l.Name):
+		case config.LabelGlobAny(lc.SuggestOnly, l.Name):
 			out = append(out, labelCandidate{Label: l, suggestOnly: true})
-		case matchesAny(lc.Allow, l.Name):
+		case config.LabelGlobAny(lc.Allow, l.Name):
 			out = append(out, labelCandidate{Label: l})
 		}
 	}
@@ -218,6 +191,13 @@ func labelPrompt(res *Result, in Input, cands []labelCandidate) string {
 	if s := strings.TrimSpace(in.Repo.Labels.Instructions); s != "" {
 		b.WriteString("\nInstructions for labels (from the repository config): " + s + "\n")
 	}
+	rules := in.Repo.Labels.Rules()
+	b.WriteString(labelRulesPrompt(rules))
+	if li := in.Labels; li != nil && len(rules) > 0 {
+		if set := personLabels(li); len(set) > 0 {
+			b.WriteString("\nLabels people already set on it (they count for these rules): " + strings.Join(set, ", ") + "\n")
+		}
+	}
 	if li := in.Labels; li != nil && len(li.Prev) > 0 {
 		names := make([]string, 0, len(li.Prev))
 		for _, p := range li.Prev {
@@ -228,52 +208,60 @@ func labelPrompt(res *Result, in Input, cands []labelCandidate) string {
 	return b.String()
 }
 
+// personLabels are the current labels a person set (not the bot's own,
+// nor its score labels).
+func personLabels(li *LabelInput) []string {
+	var out []string
+	for _, l := range li.Current {
+		if !contains(li.BotAdded, l) && !vcs.IsScoreLabel(l) {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
 // filterLabels keeps the model's picks that are candidates, one per
-// scope, not in a scope a person already set, and at most max.
-func filterLabels(picked []LabelPick, cands []labelCandidate, li *LabelInput, max int) ([]LabelPick, []LabelSkip) {
+// scope, not in a scope a person already set, whole pairs (labels.require)
+// and at most labels.max. broken names the require rules worth asking the
+// model about again.
+func filterLabels(picked []LabelPick, cands []labelCandidate, li *LabelInput, lc config.Labels) (out []LabelPick, skipped []LabelSkip, broken []string) {
 	byName := map[string]labelCandidate{}
 	for _, c := range cands {
 		byName[strings.ToLower(c.Name)] = c
 	}
-	bot := map[string]bool{}
-	for _, l := range li.BotAdded {
-		bot[l] = true
-	}
+	set := personLabels(li)
 	person := map[string]bool{}      // labels a person set
 	personScope := map[string]bool{} // scopes a person set
-	for _, l := range li.Current {
-		if bot[l] || vcs.IsScoreLabel(l) {
-			continue
-		}
+	for _, l := range set {
 		person[l] = true
 		if s := labelScope(l); s != "" {
 			personScope[s] = true
 		}
 	}
-	var out []LabelPick
-	var skipped []LabelSkip
+	out = []LabelPick{}
 	scopes := map[string]bool{}
 	for _, p := range picked {
 		c, ok := byName[strings.ToLower(strings.TrimSpace(p.Name))]
 		if !ok {
 			if n := strings.TrimSpace(p.Name); n != "" {
-				skipped = append(skipped, LabelSkip{Label: cleanLabel(n, 60), Reason: "not one of the allowed project labels"})
+				skip := LabelSkip{Label: cleanLabel(n, 60), Rule: LabelNotAllowed, Reason: "not one of the allowed project labels"}
+				if config.LabelGlobAny(lc.Deny, n) {
+					skip.Rule, skip.Reason = LabelDenied, "labels.deny excludes it"
+				}
+				skipped = append(skipped, skip)
 			}
 			continue
 		}
 		name, scope := c.Name, labelScope(c.Name)
 		switch {
 		case person[name]:
-			skipped = append(skipped, LabelSkip{Label: name, Reason: "already set by a person"})
+			skipped = append(skipped, LabelSkip{Label: name, Rule: LabelSetByPerson, Reason: "already set by a person"})
 			continue
 		case scope != "" && personScope[scope]:
-			skipped = append(skipped, LabelSkip{Label: name, Reason: "a person set another " + scope + ":: label"})
+			skipped = append(skipped, LabelSkip{Label: name, Rule: LabelSetByPerson, Reason: "a person set another " + scope + ":: label"})
 			continue
 		case scope != "" && scopes[scope]:
-			skipped = append(skipped, LabelSkip{Label: name, Reason: "one label per scope"})
-			continue
-		case len(out) >= max:
-			skipped = append(skipped, LabelSkip{Label: name, Reason: fmt.Sprintf("over the limit of %d", max)})
+			skipped = append(skipped, LabelSkip{Label: name, Rule: LabelScopeTaken, Reason: "one label per scope"})
 			continue
 		}
 		if scope != "" {
@@ -281,7 +269,20 @@ func filterLabels(picked []LabelPick, cands []labelCandidate, li *LabelInput, ma
 		}
 		out = append(out, LabelPick{Name: name, Reason: cleanLabel(p.Reason, 120), SuggestOnly: c.suggestOnly})
 	}
-	return out, skipped
+	rules := lc.Rules()
+	broken = brokenPairs(rules, out, set, cands)
+	out, unpaired := pairLabels(rules, out, set)
+	skipped = append(skipped, unpaired...)
+	if max := lc.Limit(); len(out) > max {
+		for _, p := range out[max:] {
+			skipped = append(skipped, LabelSkip{Label: p.Name, Rule: LabelOverLimit, Reason: fmt.Sprintf("over the limit of %d", max)})
+		}
+		// The cut can split a pair.
+		out, unpaired = pairLabels(rules, out[:max], set)
+		skipped = append(skipped, unpaired...)
+	}
+	demoteHalfPairs(rules, out, set, li.Current)
+	return out, skipped, broken
 }
 
 // labels picks the PR's labels (mode suggest or apply). Applying them is
@@ -299,43 +300,23 @@ func (e *Engine) labels(ctx context.Context, res *Result, in Input) {
 		lr.Skipped = append(lr.Skipped, LabelSkip{Reason: "no project label matches the allowed patterns"})
 		return
 	}
-	max := in.Repo.Labels.Max
-	if max <= 0 {
-		max = 4
-	}
 	head := ""
 	if in.PR != nil {
 		head = in.PR.HeadSHA
 	}
-	var picked []LabelPick
-	if li.PrevSHA != "" && li.PrevSHA == head && li.Prev != nil {
+	if li.PrevSHA != "" && li.PrevSHA == head && (li.Prev != nil || li.PrevLeftOut != nil) {
 		// The same commit was labelled before: keep that choice, so a re-run
 		// never flips labels.
-		picked, lr.Reused = li.Prev, true
-	} else {
-		resp, err := complete(ctx, e.LLM, "labels", llm.Request{
-			System:    labelSystem,
-			Messages:  []llm.Message{{Role: llm.User, Content: labelPrompt(res, in, cands)}},
-			Schema:    labelSchema,
-			MaxTokens: 1024,
-		})
-		if err != nil {
-			if !errors.Is(err, context.Canceled) {
-				res.Errors = append(res.Errors, "labels: "+err.Error())
-			}
-			return
-		}
-		res.LabelsUsage = resp.Usage
-		var out struct {
-			Labels []LabelPick `json:"labels"`
-		}
-		if err := json.Unmarshal(resp.JSON, &out); err != nil {
-			res.Errors = append(res.Errors, "labels: "+err.Error())
-			return
-		}
-		picked = out.Labels
+		reuseLabels(cands, li, in.Repo.Labels, lr)
+		return
 	}
-	lr.Suggested, lr.Skipped = filterLabels(picked, cands, li, max)
+	usage, warning, err := e.askLabels(ctx, labelSystem, labelPrompt(res, in, cands), cands, li, in.Repo.Labels, lr)
+	res.LabelsUsage = usage
+	for _, err := range []error{warning, err} {
+		if err != nil && !errors.Is(err, context.Canceled) {
+			res.Errors = append(res.Errors, "labels: "+err.Error())
+		}
+	}
 }
 
 // LabelChanges is what apply mode sets: the picked labels the PR lacks,
@@ -404,7 +385,8 @@ func contains(list []string, s string) bool {
 
 // labelsLine is the walkthrough's labels line ("" without labels).
 func labelsLine(lr *LabelResult) string {
-	if lr == nil || (len(lr.Suggested) == 0 && len(lr.Applied) == 0) {
+	leftOut := LeftOutPairs(lr)
+	if lr == nil || (len(lr.Suggested) == 0 && len(lr.Applied) == 0 && len(leftOut) == 0) {
 		return ""
 	}
 	item := func(p LabelPick) string {
@@ -432,6 +414,16 @@ func labelsLine(lr *LabelResult) string {
 	}
 	if len(sug) > 0 {
 		b.WriteString("**Suggested labels:** " + strings.Join(sug, " · "))
+	}
+	if len(leftOut) > 0 {
+		if len(set)+len(sug) > 0 {
+			b.WriteString(" — ")
+		}
+		items := make([]string, len(leftOut))
+		for i, s := range leftOut {
+			items[i] = item(LabelPick{Name: s.Label, Reason: s.Reason})
+		}
+		b.WriteString("**Left out:** " + strings.Join(items, " · "))
 	}
 	if len(lr.Removed) > 0 {
 		b.WriteString(" — removed the bot's earlier " + codeList(lr.Removed))
