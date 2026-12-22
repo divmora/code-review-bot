@@ -268,6 +268,9 @@ func runCase(ctx context.Context, eng *review.Engine, c *Case, run int, opt Opti
 		Repo:    opt.Repo,
 		Content: func(_ context.Context, p string) ([]byte, error) { return c.Content(p) },
 	}
+	for _, m := range c.Commits {
+		in.Commits = append(in.Commits, vcs.Commit{Message: m})
+	}
 	if len(c.Full) > 0 {
 		// files/ stands in for the repository: cross-file context comes
 		// from the files the diff doesn't touch.

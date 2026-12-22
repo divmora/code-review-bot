@@ -1,0 +1,9 @@
+title: "Fix payee matching"
+commits:
+  - |
+    fix: accept a payee when the bank sends no name
+
+    Co-operative banks confirm the account but never send the holder's name, so
+    every bill paid to them was stopped. Finance agreed to accept these on the
+    account number alone. A name that is sent must still match.
+language: php

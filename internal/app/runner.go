@@ -383,6 +383,12 @@ func (r *Runner) Review(ctx context.Context, c vcs.Client, ref vcs.Ref, opts Opt
 			r.Logger.Info("using repository guidelines", "files", len(in.Guidelines))
 		}
 	}
+	if cl, ok := c.(vcs.CommitLister); ok {
+		// Only context for the reviewer: a review without it is still good.
+		if in.Commits, err = cl.Commits(ctx, pr); err != nil {
+			r.Logger.Warn("could not read the commit messages; reviewing without them", "error", err)
+		}
+	}
 	if r.Cfg.Review.CrossFile.On() {
 		r.codeSearch(ctx, c, pr, &in)
 	}

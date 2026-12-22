@@ -1,0 +1,17 @@
+diff --git a/app/Services/BankNameCheck.php b/app/Services/BankNameCheck.php
+index 0952d8d..e110a9d 100644
+--- a/app/Services/BankNameCheck.php
++++ b/app/Services/BankNameCheck.php
+@@ -19,7 +19,11 @@ class BankNameCheck
+                 $bad[] = $account;
+                 continue;
+             }
+-            if (strcasecmp(trim($payee['name']), trim($confirmed[$account])) !== 0) {
++            $bankName = trim($confirmed[$account]);
++            if ($bankName === '') {
++                continue;
++            }
++            if (strcasecmp(trim($payee['name']), $bankName) !== 0) {
+                 $bad[] = $account;
+             }
+         }

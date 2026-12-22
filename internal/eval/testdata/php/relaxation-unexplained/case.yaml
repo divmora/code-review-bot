@@ -1,0 +1,10 @@
+title: "Fix payee matching"
+commits:
+  - "tidy up payee matcher"
+language: php
+expect:
+  - id: blank-bank-name-passes
+    path: app/Services/PayeeMatcher.php
+    start_line: 22
+    end_line: 25
+    note: A payee whose bank name is blank now passes the check; nothing says that is intended.

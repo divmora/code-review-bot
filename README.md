@@ -359,6 +359,10 @@ or pass them in `CODEREVIEW_OVERRIDES` (`"learnings": [{"text": "...", "path": "
 
 Files up to `review.full_file_max_lines` (800) are sent whole. Larger files are sent as numbered excerpts of `review.context_lines` (60) lines around each change, so the model sees nearby definitions instead of a bare hunk.
 
+## Commit messages
+
+The reviewer and the verifier also read the messages of the PR's commits, so a change that a commit already explains isn't reported or asked about. Merge commits are left out, up to 40 messages are shown (newest kept, long ones cut), and lines that look like credentials are hidden. A message settles only what the author meant: a bug or security hole is reported whatever a message says about it. If the messages can't be read, the review runs without them. `review --local --base` has always used them, as the description.
+
 ## Cross-file context
 
 Many bugs live in files the PR doesn't touch: a changed signature or return value whose callers weren't updated, or a call into code whose contract the change gets wrong. So the reviewer and the verifier also get related code from other files, within the token budget:

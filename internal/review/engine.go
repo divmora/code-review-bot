@@ -236,9 +236,11 @@ func (r *Result) allFindings() []Finding {
 
 // Input to a review run.
 type Input struct {
-	PR    *vcs.PR
-	Files []diff.File
-	Repo  config.RepoConfig
+	PR *vcs.PR
+	// Commits are the PR's commits, oldest first (nil when unknown).
+	Commits []vcs.Commit
+	Files   []diff.File
+	Repo    config.RepoConfig
 	// Content returns a file's new-side content for context; may be nil.
 	Content func(ctx context.Context, path string) ([]byte, error)
 	// OnlyPaths restricts review to these paths (incremental); nil = all.
@@ -405,7 +407,7 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 	log.Info("reviewing", "files", len(files), "batches", len(batches), "model", e.LLM.Name())
 
 	system := buildSystem(in.Repo, in.Guidelines)
-	prHeader := prContext(in.PR)
+	prHeader := changeContext(in, res)
 	if len(batches) > 1 {
 		// Each batch sees only some files: list them all, so a batch does
 		// not report as missing what another file adds (issue #79). The
