@@ -24,22 +24,18 @@ func TestReplacedTerms(t *testing.T) {
 	for name, tc := range map[string]struct {
 		patch, want string
 	}{
-		"call":            {"@@ -1 +1 @@\n-  saveWithBlob(data, name);\n+  bridgeDownload(data, name);", "saveWithBlob"},
-		"rewritten label": {"@@ -1 +1 @@\n-  <th>Total amount due</th>\n+  <th>Total amount payable</th>", "Total amount due"},
-		"quoted key":      {"@@ -1 +1 @@\n-  cfg['old_limit'] = n;\n+  cfg['new_limit'] = n;", "old_limit"},
-		"only removed":    {"@@ -1,2 +1 @@\n-  saveWithBlob(data, name);\n x", ""},
-		"unrelated lines": {"@@ -1 +1 @@\n-  title = 'Quarterly report';\n+  return n > 3;", ""},
-		"moved":           {"@@ -1 +1 @@\n-  saveWithBlob(data, name);\n+  if (ok) { saveWithBlob(data, name); }", ""},
+		"call":             {"@@ -1 +1 @@\n-  saveWithBlob(data, name);\n+  bridgeDownload(data, name);", "saveWithBlob"},
+		"rewritten label":  {"@@ -1 +1 @@\n-  <th>Total amount due</th>\n+  <th>Total amount payable</th>", "Total amount due"},
+		"quoted key":       {"@@ -1 +1 @@\n-  cfg['old_limit'] = n;\n+  cfg['new_limit'] = n;", "old_limit"},
+		"only removed":     {"@@ -1,2 +1 @@\n-  saveWithBlob(data, name);\n x", ""},
+		"unrelated lines":  {"@@ -1 +1 @@\n-  title = 'Quarterly report';\n+  return n > 3;", ""},
+		"moved":            {"@@ -1 +1 @@\n-  saveWithBlob(data, name);\n+  if (ok) { saveWithBlob(data, name); }", ""},
+		"wrapped":          {"@@ -1 +1,5 @@\n-  window.open(url);\n+  if (inApp()) {\n+    bridgeOpen(url);\n+  } else {\n+    window.open(url);\n+  }", "window.open"},
+		"moved into a map": {"@@ -1 +1 @@\n-  <th>Total amount due</th>\n+  <th>{{labels.total.amount.due}}</th>\n@@ -9,0 +10 @@\n+  due: 'Total amount due',", "Total amount due"},
 	} {
 		f := mod(t, "a.js", tc.patch)
-		var added string
-		for _, l := range f.Hunks[0].Lines {
-			if l.Kind == diff.Add {
-				added += l.Text + "\n"
-			}
-		}
 		var got []string
-		for _, lo := range replacedTerms(&f, added) {
+		for _, lo := range replacedTerms(&f) {
 			got = append(got, lo.term)
 		}
 		if strings.Join(got, ",") != tc.want {
@@ -105,7 +101,7 @@ func TestLeftoversAndHiddenDefinitions(t *testing.T) {
 	}
 	p := reviewPrompts(t, in, 0)[0]
 	for _, want := range []string{
-		`<still_used old="saveWithBlob" replaced_at="web/list.js:5" places="2">`,
+		`<still_used old="saveWithBlob" changed_at="web/list.js:5" places="2">`,
 		"  900 |   saveWithBlob(rows, 'bills.xls');",
 		`<code path="web/other.js"`,
 		`<definition symbol="canExport" called_from="web/list.js">`,

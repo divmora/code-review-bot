@@ -33,15 +33,18 @@ const (
 )
 
 var (
-	quotedRe   = regexp.MustCompile(`"((?:[^"\\]|\\.){6,120})"|'((?:[^'\\]|\\.){6,120})'`)
-	htmlTextRe = regexp.MustCompile(`>([^<>{}]{6,120})<`)
-	tokenRe    = regexp.MustCompile(`[A-Za-z0-9_$]+`)
+	quotedRe     = regexp.MustCompile(`"((?:[^"\\]|\\.){6,120})"|'((?:[^'\\]|\\.){6,120})'`)
+	htmlTextRe   = regexp.MustCompile(`>([^<>{}]{6,120})<`)
+	memberCallRe = regexp.MustCompile(`(?:^|[^\w$.])([A-Za-z_$][\w$]*)\.([A-Za-z_$][\w$]*)\s*\(`)
+	tokenRe      = regexp.MustCompile(`[A-Za-z0-9_$]+`)
 )
 
 // replacedTerms finds what a file's change replaces: the calls and texts of
-// a removed line that no added line of the change has, when the added lines
-// beside it are a rewrite of that line or call something new instead.
-func replacedTerms(f *diff.File, addedText string) []leftover {
+// a removed line that the added lines beside it don't have, when those are a
+// rewrite of that line or call something new instead. A call that stays but
+// now sits next to a new one counts too: it got a guard or an alternative
+// (if (inApp()) { … } else { window.open(…) }) that its other uses may lack.
+func replacedTerms(f *diff.File) []leftover {
 	var out []leftover
 	seen := map[string]bool{}
 	for _, h := range f.Hunks {
@@ -62,11 +65,13 @@ func replacedTerms(f *diff.File, addedText string) []leftover {
 				continue
 			}
 			var had, has []string
+			var block strings.Builder
 			for _, d := range dels {
-				had = append(had, calledNames(d.Text)...)
+				had = append(had, calls(d.Text)...)
 			}
 			for _, a := range adds {
-				has = append(has, calledNames(a.Text)...)
+				has = append(has, calls(a.Text)...)
+				block.WriteString(a.Text + "\n")
 			}
 			newCall := slices.ContainsFunc(has, func(n string) bool { return !slices.Contains(had, n) })
 			for _, d := range dels {
@@ -76,23 +81,48 @@ func replacedTerms(f *diff.File, addedText string) []leftover {
 				near, like := closest(d.Text, adds)
 				var terms []string
 				if like || newCall {
-					for _, n := range calledNames(d.Text) {
-						if usefulTerm(n) {
+					for _, n := range calls(d.Text) {
+						if newCall || !strings.Contains(block.String(), n) {
 							terms = append(terms, n)
 						}
 					}
 				}
 				if like {
-					terms = append(terms, texts(d.Text)...)
+					for _, t := range texts(d.Text) {
+						if !strings.Contains(block.String(), t) {
+							terms = append(terms, t)
+						}
+					}
 				}
 				for _, t := range terms {
-					if seen[t] || strings.Contains(addedText, t) || len(out) == maxLeftoverTerms {
+					if seen[t] || len(out) == maxLeftoverTerms {
 						continue
 					}
 					seen[t] = true
 					out = append(out, leftover{term: t, line: near})
 				}
 			}
+		}
+	}
+	return out
+}
+
+// calls are the calls in a line worth looking up: the function's name, or
+// with its receiver when the name alone says little (window.open).
+func calls(line string) []string {
+	var out []string
+	for _, n := range calledNames(line) {
+		if usefulTerm(n) {
+			out = append(out, n)
+		}
+	}
+	line = stringRe.ReplaceAllString(line, `""`)
+	if i := strings.Index(line, "//"); i >= 0 {
+		line = line[:i]
+	}
+	for _, m := range memberCallRe.FindAllStringSubmatch(line, -1) {
+		if !usefulTerm(m[2]) && m[1] != "this" && m[1] != "self" && len(m[1]) >= 4 {
+			out = append(out, m[1]+"."+m[2])
 		}
 	}
 	return out
@@ -143,21 +173,16 @@ func texts(line string) []string {
 // findLeftovers looks up where each replaced term is still used, in the
 // changed files' new content and, with a search, in the repository.
 func (cf *crossFile) findLeftovers(ctx context.Context, in Input, fc *fileCache, files []*diff.File, contents map[string]string) {
-	var added strings.Builder
+	// What the change itself writes is not left behind.
+	added := map[string]map[int]bool{}
 	for _, f := range files {
-		for _, h := range f.Hunks {
-			for _, l := range h.Lines {
-				if l.Kind == diff.Add {
-					added.WriteString(l.Text + "\n")
-				}
-			}
-		}
+		added[f.Path] = f.AddedLines()
 	}
 	for _, f := range files {
 		if isTest(f.Path) || onlyRemoves(f) {
 			continue
 		}
-		for _, lo := range replacedTerms(f, added.String()) {
+		for _, lo := range replacedTerms(f) {
 			sites := map[string][]int{}
 			total := 0
 			for _, p := range sortedMapKeys(contents) {
@@ -165,7 +190,7 @@ func (cf *crossFile) findLeftovers(ctx context.Context, in Input, fc *fileCache,
 					continue
 				}
 				for i, l := range strings.Split(contents[p], "\n") {
-					if hasWord(l, lo.term) {
+					if !added[p][i+1] && hasWord(l, lo.term) {
 						sites[p] = append(sites[p], i+1)
 						total++
 					}
@@ -258,7 +283,7 @@ func sortedMapKeys[V any](m map[string]V) []string {
 // render is the leftover as shown to the model.
 func (lo leftover) render(path string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "<still_used old=%q replaced_at=\"%s:%d\" places=\"%d\">\n", lo.term, path, lo.line, lo.total)
+	fmt.Fprintf(&b, "<still_used old=%q changed_at=\"%s:%d\" places=\"%d\">\n", lo.term, path, lo.line, lo.total)
 	for _, s := range lo.sites {
 		fmt.Fprintf(&b, "<code path=%q lines=\"%d-%d\">\n%s</code>\n", s.path, s.from, s.to, s.text)
 	}
