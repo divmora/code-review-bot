@@ -30,6 +30,9 @@ func TestReplacedTerms(t *testing.T) {
 		"only removed":     {"@@ -1,2 +1 @@\n-  saveWithBlob(data, name);\n x", ""},
 		"unrelated lines":  {"@@ -1 +1 @@\n-  title = 'Quarterly report';\n+  return n > 3;", ""},
 		"moved":            {"@@ -1 +1 @@\n-  saveWithBlob(data, name);\n+  if (ok) { saveWithBlob(data, name); }", ""},
+		"framework call":   {"@@ -1 +1 @@\n-  rows.toArray(x);\n+  buildRows(x);", ""},
+		"between strings":  {"@@ -1 +1 @@\n-  add('a', firstValue, 'b', one);\n+  add('a', firstValue, 'b', two);", ""},
+		"large rewrite":    {"@@ -1,3 +1,2 @@\n-  loadBills(year);\n-  const total = sumOf(year, office);\n-  showTotal(total);\n+  const page = await fetchPage(office);\n+  draw(page);", ""},
 		"wrapped":          {"@@ -1 +1,5 @@\n-  window.open(url);\n+  if (inApp()) {\n+    bridgeOpen(url);\n+  } else {\n+    window.open(url);\n+  }", "window.open"},
 		"moved into a map": {"@@ -1 +1 @@\n-  <th>Total amount due</th>\n+  <th>{{labels.total.amount.due}}</th>\n@@ -9,0 +10 @@\n+  due: 'Total amount due',", "Total amount due"},
 	} {

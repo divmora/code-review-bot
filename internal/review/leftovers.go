@@ -30,10 +30,11 @@ const (
 	maxLeftoverSites = 25 // used more often: a generic name, or not a replacement
 	leftoverShown    = 4  // places shown with their code
 	leftoverContext  = 2
+	maxSwapLines     = 2 // removed lines in a swap of one call for another
 )
 
 var (
-	quotedRe     = regexp.MustCompile(`"((?:[^"\\]|\\.){6,120})"|'((?:[^'\\]|\\.){6,120})'`)
+	quotedRe     = regexp.MustCompile(`"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'`)
 	htmlTextRe   = regexp.MustCompile(`>([^<>{}]{6,120})<`)
 	memberCallRe = regexp.MustCompile(`(?:^|[^\w$.])([A-Za-z_$][\w$]*)\.([A-Za-z_$][\w$]*)\s*\(`)
 	tokenRe      = regexp.MustCompile(`[A-Za-z0-9_$]+`)
@@ -44,6 +45,8 @@ var (
 // rewrite of that line or call something new instead. A call that stays but
 // now sits next to a new one counts too: it got a guard or an alternative
 // (if (inApp()) { … } else { window.open(…) }) that its other uses may lack.
+// In a larger rewrite the lines beside a call say little about it, so only a
+// line that was itself rewritten counts there.
 func replacedTerms(f *diff.File) []leftover {
 	var out []leftover
 	seen := map[string]bool{}
@@ -73,7 +76,7 @@ func replacedTerms(f *diff.File) []leftover {
 				has = append(has, calls(a.Text)...)
 				block.WriteString(a.Text + "\n")
 			}
-			newCall := slices.ContainsFunc(has, func(n string) bool { return !slices.Contains(had, n) })
+			newCall := len(dels) <= maxSwapLines && slices.ContainsFunc(has, func(n string) bool { return !slices.Contains(had, n) })
 			for _, d := range dels {
 				if secretLine(d.Text) {
 					continue
@@ -107,12 +110,35 @@ func replacedTerms(f *diff.File) []leftover {
 	return out
 }
 
+// frameworkCalls are calls of common libraries and frameworks (lower case).
+// They are used for many unrelated things, so an old use left in place says
+// nothing.
+var frameworkCalls = setOf(
+	// PHP, Laravel
+	"array_key_exists", "array_merge", "array_push", "array_filter", "array_map", "in_array", "is_array", "is_null", "empty",
+	"json_encode", "json_decode", "number_format", "str_replace", "strtolower", "strtoupper", "strtotime", "sprintf",
+	"response", "toarray", "tosql", "orderby", "groupby", "wherein", "wherenull", "wherenotnull", "wherenotin", "wherebetween",
+	"whereraw", "selectraw", "leftjoin", "firstorfail", "findorfail", "updateorcreate", "begintransaction", "rollback",
+	"getmessage", "validate", "withheaders", "paginate",
+	// JavaScript, jQuery, Angular
+	"foreach", "tostring", "parseint", "parsefloat", "tofixed", "stringify", "indexof", "includes", "settimeout",
+	"setinterval", "cleartimeout", "preventdefault", "stoppropagation", "addeventlistener", "queryselector",
+	"queryselectorall", "getelementbyid", "createelement", "appendchild", "addclass", "removeclass", "hasclass",
+	"toggleclass", "tolowercase", "touppercase", "hasownproperty", "replaceall", "findindex", "usestate", "useeffect",
+	// Python, Java, Go
+	"setdefault", "startswith", "endswith", "isinstance", "getattr", "hasattr", "setattr", "enumerate", "tolist",
+	"equalsignorecase", "isempty", "containskey", "hasprefix", "hassuffix", "trimspace", "fieldsfunc",
+	// receiver.method
+	"console.log", "console.warn", "console.error", "json.parse", "math.round", "math.floor", "object.keys", "object.values",
+	"object.assign", "array.from", "promise.all", "date.now",
+)
+
 // calls are the calls in a line worth looking up: the function's name, or
 // with its receiver when the name alone says little (window.open).
 func calls(line string) []string {
 	var out []string
 	for _, n := range calledNames(line) {
-		if usefulTerm(n) {
+		if usefulTerm(n) && !frameworkCalls[strings.ToLower(n)] {
 			out = append(out, n)
 		}
 	}
@@ -121,8 +147,9 @@ func calls(line string) []string {
 		line = line[:i]
 	}
 	for _, m := range memberCallRe.FindAllStringSubmatch(line, -1) {
-		if !usefulTerm(m[2]) && m[1] != "this" && m[1] != "self" && len(m[1]) >= 4 {
-			out = append(out, m[1]+"."+m[2])
+		n := m[1] + "." + m[2]
+		if !usefulTerm(m[2]) && m[1] != "this" && m[1] != "self" && len(m[1]) >= 4 && !frameworkCalls[strings.ToLower(n)] {
+			out = append(out, n)
 		}
 	}
 	return out
@@ -159,7 +186,7 @@ func texts(line string) []string {
 	for _, re := range []*regexp.Regexp{quotedRe, htmlTextRe} {
 		for _, m := range re.FindAllStringSubmatch(line, -1) {
 			t := strings.TrimSpace(strings.Join(m[1:], ""))
-			if len(t) < 6 || !strings.ContainsAny(strings.ToLower(t), "abcdefghijklmnopqrstuvwxyz") {
+			if len(t) < 6 || len(t) > 120 || !strings.ContainsAny(strings.ToLower(t), "abcdefghijklmnopqrstuvwxyz") {
 				continue
 			}
 			if strings.Contains(t, " ") || usefulTerm(t) {
