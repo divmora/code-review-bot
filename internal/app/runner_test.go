@@ -81,6 +81,8 @@ type fakeGitHub struct {
 	approveStatus int
 	endOnApprove  bool
 	approvals     int
+	files         string // the PR's files; "" is app.go and go.sum
+	appContent    string // app.go at the head; "" is the default
 	repoConfig    string // added to .codereview.yaml
 }
 
@@ -124,6 +126,8 @@ func (g *fakeGitHub) handler(t *testing.T) http.Handler {
 			_, _ = io.WriteString(w, `{}`)
 		case r.Method == "GET" && p == "/user":
 			_, _ = io.WriteString(w, `{"login":"review-bot"}`)
+		case r.Method == "GET" && p == "/repos/o/r/pulls/7/files" && g.files != "":
+			_, _ = io.WriteString(w, g.files)
 		case r.Method == "GET" && p == "/repos/o/r/pulls/7/files":
 			b, _ := json.Marshal(appPatch)
 			_, _ = fmt.Fprintf(w, `[{"filename":"app.go","status":"modified","patch":%s,"changes":4},{"filename":"go.sum","status":"modified","patch":"@@ -1 +1 @@\n-a\n+b","changes":2}]`, b)
@@ -144,6 +148,10 @@ func (g *fakeGitHub) handler(t *testing.T) http.Handler {
 			}
 			if !strings.HasSuffix(p, "/app.go") {
 				w.WriteHeader(404)
+				return
+			}
+			if g.appContent != "" {
+				_, _ = io.WriteString(w, g.appContent)
 				return
 			}
 			_, _ = io.WriteString(w, "package app\n\nfunc A() {\n\tpanic(\"todo\")\n}\n// trailing\n")

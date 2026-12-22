@@ -201,6 +201,13 @@ func (e *Engine) reconcile(res *Result, in Input) {
 	res.Previous = pf
 }
 
+// keepOpen carries the previous review's open findings through a review
+// that looked at no code: the next one must still know them.
+func (e *Engine) keepOpen(res *Result, in Input) {
+	e.reconcile(res, in)
+	res.open = res.openState(in.Files)
+}
+
 // scoreFindings are the findings the scores follow: everything still wrong
 // with the change, including earlier findings carried over.
 func (r *Result) scoreFindings() []Finding {

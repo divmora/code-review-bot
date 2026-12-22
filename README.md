@@ -268,7 +268,7 @@ review:
 | Key | Default | Meaning |
 |---|---|---|
 | `enabled` | `false` | Approve without passing `--approve`. Either way, approval needs `--post`. |
-| `block` | `major` | A finding at or above this severity blocks approval: `critical`, `major`, `minor`, `nitpick`, or `none` to approve whatever the review found. New findings, ones beyond `max_comments` and ones still present from an earlier review all count; questions never do. |
+| `block` | `major` | A finding at or above this severity blocks approval: `critical`, `major`, `minor`, `nitpick`, or `none` to approve whatever the review found. New findings, ones beyond `max_comments` and ones still present from an earlier review all count, also when a later push leaves their code alone (resolving the thread doesn't clear one; fixing the code or a review with `--full` that no longer reports it does); questions never do. |
 | `min_score` | `0` | Also need every score at least this high (1 to 100); `0` ignores the scores. |
 | `min_security_score` | `50` | Also need the Security score at least this high, even when no finding blocks (`block: none` included); `0` turns it off. With no score check at all, `codereview config validate` warns. |
 | `withdraw` | `true` | When a later review doesn't pass, withdraw the bot's earlier approval. `false` leaves it, and the code host's own rules (for example "reset approvals on push") decide. |
