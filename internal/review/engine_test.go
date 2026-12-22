@@ -159,7 +159,7 @@ func TestRunValidatesAndRanks(t *testing.T) {
 	}
 
 	md := SummaryMarkdown(res, SummaryOptions{BotName: "bot", Posted: 3, Commands: true})
-	if !strings.Contains(md, "`@bot review`") {
+	if !strings.Contains(md, "`@bot review`") || !strings.Contains(md, "`@bot diagram`") {
 		t.Errorf("commands footer missing")
 	}
 	if strings.Contains(SummaryMarkdown(res, SummaryOptions{}), "@codereview") {
