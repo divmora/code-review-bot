@@ -303,7 +303,7 @@ docker run --rm -v "$PWD:/workspace" -e CODEREVIEW_MODEL -e ANTHROPIC_API_KEY \
         <tr><td><code>models</code></td><td>List providers, profiles and the active model chain</td></tr>
         <tr><td><code>ping</code></td><td>Test each model in the chain with a tiny structured request</td></tr>
         <tr><td><code>learn</code></td><td>Turn a reply to a review comment into a team learning (JSON on stdin)</td></tr>
-        <tr><td><code>config validate</code></td><td>Check the config strictly (unknown keys, providers, model chain) and <code>CODEREVIEW_OVERRIDES</code>, without calling a model; <code>--format json</code> for programs</td></tr>
+        <tr><td><code>config validate</code></td><td>Check the config strictly (unknown keys, providers, model chain) and <code>CODEREVIEW_OVERRIDES</code>, without calling a model; <code>--labels-from</code> also checks the label rules against a project; <code>--format json</code> for programs</td></tr>
         <tr><td><code>version</code></td><td>Print the version</td></tr>
       </tbody>
     </table></div>

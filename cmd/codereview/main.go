@@ -70,7 +70,7 @@ func main() {
 	case "ping":
 		err = cmdPing(ctx, os.Args[2:])
 	case "config":
-		err = cmdConfig(os.Args[2:])
+		err = cmdConfig(ctx, os.Args[2:])
 	case "learn":
 		err = cmdLearn(ctx, os.Args[2:])
 	case "eval":
@@ -685,12 +685,13 @@ func cmdLearn(ctx context.Context, args []string) error {
 // providers, the model chain, the verify model, and CODEREVIEW_OVERRIDES
 // when set. Divmora Code Review Console runs it through its executor, so
 // the binary that will run reviews is the one that judges the config.
-func cmdConfig(args []string) error {
+func cmdConfig(ctx context.Context, args []string) error {
 	if len(args) == 0 || args[0] != "validate" {
-		return fmt.Errorf("usage: codereview config validate [--config FILE] [--format text|json]")
+		return fmt.Errorf("usage: codereview config validate [--config FILE] [--labels-from URL] [--format text|json]")
 	}
 	fs := flag.NewFlagSet("config validate", flag.ExitOnError)
 	path := fs.String("config", "", "config file (default $CODEREVIEW_CONFIG, then the YAML in $CODEREVIEW_CONFIG_YAML, then ./codereview.yaml)")
+	labelsFrom := fs.String("labels-from", "", "a pull request or issue URL: also check labels.deny and labels.require against that project's labels and .codereview.yaml (needs the code host token)")
 	format := fs.String("format", "text", "output: text or json")
 	_ = fs.Parse(args[1:])
 
@@ -732,10 +733,26 @@ func cmdConfig(args []string) error {
 				rep.Verify = m.String()
 			}
 		}
-		if _, err := overridesFromEnv(cfg); err != nil {
+		ov, err := overridesFromEnv(cfg)
+		if err != nil {
 			fail(err)
 		}
 		rep.Warnings = cfg.Review.Approve.Warnings("review.approve")
+		if *labelsFrom == "" {
+			rc := cfg.Review.Defaults
+			ov.Apply(&rc)
+			rep.Warnings = append(rep.Warnings, rc.Labels.Warnings(nil)...)
+		} else {
+			runner := &app.Runner{Cfg: cfg, Logger: slog.New(slog.NewTextHandler(logOutput(), nil))}
+			warnings, cfgErr, err := runner.CheckLabels(ctx, *labelsFrom, ov)
+			if cfgErr != nil {
+				fail(cfgErr)
+			}
+			if err != nil {
+				warnings = append(warnings, "labels weren't checked against the project: "+err.Error())
+			}
+			rep.Warnings = append(rep.Warnings, warnings...)
+		}
 	}
 	rep.OK = len(rep.Errors) == 0
 

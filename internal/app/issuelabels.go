@@ -71,8 +71,9 @@ func (r *Runner) LabelIssue(ctx context.Context, c vcs.Client, ref vcs.Ref, post
 	}
 	in := review.IssueLabelInput{Issue: is, Labels: rc.Labels, LabelInput: review.LabelInput{
 		Available: avail, Current: is.Labels, BotAdded: prev.BotAdded,
-		Prev: prev.Picks, PrevSHA: prev.Input, CanApply: true,
+		Prev: prev.Picks, PrevSHA: prev.Input, PrevLeftOut: prev.LeftOut, CanApply: true,
 	}}
+	r.warnLabels(rc.Labels, avail)
 	model, err := r.LLM(rc.Model, ov != nil && ov.Model != nil && *ov.Model != "")
 	if err != nil {
 		return nil, err
@@ -82,6 +83,9 @@ func (r *Runner) LabelIssue(ctx context.Context, c vcs.Client, ref vcs.Ref, post
 	res, err := eng.IssueLabels(ctx, in)
 	if res != nil {
 		out.Labels, out.LabelsUsage, out.Covered = res.Labels, res.Usage, res.Covered
+		if res.Warning != nil {
+			out.Errors = append(out.Errors, "labels: "+res.Warning.Error())
+		}
 	}
 	if err != nil {
 		return out, err
@@ -94,7 +98,7 @@ func (r *Runner) LabelIssue(ctx context.Context, c vcs.Client, ref vcs.Ref, post
 	declined := declinedLabels(prev, is.Labels)
 	var added, removed []string
 	add, remove := review.LabelChanges(lr, &in.LabelInput)
-	add = dropDeclined(add, declined, lr)
+	add = review.KeepPairs(rc.Labels, lr, &in.LabelInput, dropDeclined(add, declined, lr))
 	if len(add)+len(remove) > 0 {
 		if err := il.EditIssueLabels(ctx, ref, add, remove); err != nil {
 			out.Errors = append(out.Errors, "labels: could not set them on the issue: "+err.Error())
@@ -103,16 +107,80 @@ func (r *Runner) LabelIssue(ctx context.Context, c vcs.Client, ref vcs.Ref, post
 			lr.Applied, lr.Removed = add, remove
 		}
 	}
-	if len(lr.Suggested) == 0 && state.CommentID == "" && len(state.Body) == 0 && len(added)+len(removed) == 0 {
+	if len(lr.Suggested) == 0 && len(review.LeftOutPairs(lr)) == 0 && state.CommentID == "" && len(state.Body) == 0 && len(added)+len(removed) == 0 {
 		// Nothing fits and nothing was said before: no comment, no noise.
 		return out, nil
 	}
-	st := review.IssueLabelState{Picks: lr.Suggested, BotAdded: review.BotLabelsAfter(&in.LabelInput, added, removed), Input: res.Input, Declined: declined}
+	st := review.IssueLabelState{Picks: lr.Suggested, LeftOut: review.LeftOutPairs(lr), BotAdded: review.BotLabelsAfter(&in.LabelInput, added, removed), Input: res.Input, Declined: declined}
 	if err := il.UpsertIssueComment(ctx, ref, state, review.IssueLabelsComment(lr, st)); err != nil {
 		return out, fmt.Errorf("post the labels comment: %w", err)
 	}
 	out.Posted = true
 	return out, nil
+}
+
+// warnLabels logs deny and require rules that can't work with the labels
+// the project has.
+func (r *Runner) warnLabels(lc config.Labels, avail []vcs.Label) {
+	if len(avail) == 0 {
+		return
+	}
+	for _, w := range lc.Warnings(labelNames(avail)) {
+		r.Logger.Warn("label settings", "problem", w)
+	}
+}
+
+// labelNames are the names of the labels that aren't the bot's own scores.
+func labelNames(labels []vcs.Label) []string {
+	out := []string{}
+	for _, l := range labels {
+		if !vcs.IsScoreLabel(l.Name) {
+			out = append(out, l.Name)
+		}
+	}
+	return out
+}
+
+// CheckLabels checks the label settings of the repository that a pull
+// request or issue (its web URL) belongs to against the labels it has. The
+// settings are the ones a run would use: the operator's defaults, the
+// repository's file and the overrides.
+func (r *Runner) CheckLabels(ctx context.Context, link string, ov *config.Overrides) (warnings []string, cfgErr, err error) {
+	ref, err := vcs.ParseIssueURL(link)
+	issue := err == nil
+	if !issue {
+		if ref, err = vcs.ParseURL(link); err != nil {
+			return nil, nil, fmt.Errorf("%q isn't a pull request or issue URL", link)
+		}
+	}
+	c, err := r.ClientFor(ref)
+	if err != nil {
+		return nil, nil, err
+	}
+	lab, ok := c.(vcs.Labeler)
+	if !ok {
+		return nil, nil, fmt.Errorf("%s has no project labels to check", c.Platform())
+	}
+	pr := &vcs.PR{Ref: ref}
+	at := ""
+	if issue {
+		is, err := c.(vcs.IssueLabeler).GetIssue(ctx, ref)
+		if err != nil {
+			return nil, nil, fmt.Errorf("get issue: %w", err)
+		}
+		at = is.DefaultBranch
+	} else {
+		if pr, err = c.GetPR(ctx, ref); err != nil {
+			return nil, nil, fmt.Errorf("get pull request: %w", err)
+		}
+		at = pr.BaseSHA
+	}
+	rc, cfgErr := r.repoConfigAt(ctx, c, pr, at, ov)
+	avail, err := lab.AvailableLabels(ctx, pr)
+	if err != nil {
+		return nil, cfgErr, fmt.Errorf("list the project's labels: %w", err)
+	}
+	return rc.Labels.Warnings(labelNames(avail)), cfgErr, nil
 }
 
 // declinedLabels are the labels the bot set on the issue that a person
@@ -146,7 +214,7 @@ func dropDeclined(add, declined []string, lr *review.LabelResult) []string {
 	var out []string
 	for _, l := range add {
 		if no[l] {
-			lr.Skipped = append(lr.Skipped, review.LabelSkip{Label: l, Reason: "a person removed it"})
+			lr.Skipped = append(lr.Skipped, review.LabelSkip{Label: l, Rule: review.LabelRemovedByPerson, Reason: "a person removed it"})
 			for i := range lr.Suggested {
 				if lr.Suggested[i].Name == l {
 					lr.Suggested[i].SuggestOnly = true // shown, not set

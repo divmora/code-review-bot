@@ -45,6 +45,9 @@ poem: false
 #   mode: suggest
 #   allow: ["type::*", "bug::*", "component::*", "dependency-type::*", "backend"]
 #   suggest_only: ["priority::*", "severity::*"]   # shown, never set
+#   deny: ["type::ignore"]                         # never used, wins over allow
+#   require:                                       # labels that go together, one per pattern
+#     "type::bug": ["bug::*"]
 #   max: 4
 #   instructions: |
 #     type::maintenance for dependency bumps and refactors with no behaviour change.

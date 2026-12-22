@@ -292,3 +292,70 @@ func TestLabelIssueSuggestAndSkips(t *testing.T) {
 		t.Errorf("no candidates: %+v %v calls %d", out.Labels, err, h.llmCalls-calls)
 	}
 }
+
+// TestLabelIssueRules: apply never sets half a labels.require pair, not
+// even when a person removed the other half before (issue #89).
+func TestLabelIssueRules(t *testing.T) {
+	h := &fakeIssueHost{
+		title: "Crash", body: "It crashes.",
+		project:   []string{"type::bug", "type::ignore", "bug::logic", "area::ui"},
+		repoCfg:   "labels:\n  mode: apply\n  allow: [\"type::*\", \"bug::*\", \"area::*\"]\n  deny: [\"type::ignore\"]\n  require: {\"type::bug\": [\"bug::*\"]}\n",
+		labelResp: `{"labels":[{"name":"type::bug","reason":"crash"}]}`,
+	}
+	r, c, ref := newIssueRun(t, h)
+	run := func() *IssueLabelOutcome {
+		t.Helper()
+		out, err := r.LabelIssue(context.Background(), c, ref, true, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	// Broken twice: nothing set, and the comment says why. A re-run with
+	// the same text asks nothing and says the same.
+	for i := 0; i < 2; i++ {
+		run()
+		if h.labels() != "" || h.llmCalls != 2 || len(h.comments) != 1 || !strings.Contains(h.comments[0]["body"].(string), "**Left out:** `type::bug`") {
+			t.Fatalf("run %d: labels %q, %d calls, comments %v", i, h.labels(), h.llmCalls, h.comments)
+		}
+	}
+	h.mu.Lock()
+	h.body = "It crashes on save."
+	h.labelResp = `{"labels":[{"name":"type::bug","reason":"crash"},{"name":"bug::logic","reason":"nil"},{"name":"type::ignore","reason":"x"}]}`
+	h.mu.Unlock()
+	out := run()
+	if h.labels() != "bug::logic,type::bug" || len(out.Labels.Skipped) != 1 || out.Labels.Skipped[0].Rule != "denied" {
+		t.Errorf("pair: %s %+v", h.labels(), out.Labels)
+	}
+	// A person removes both; later only bug::logic would be new to them.
+	h.mu.Lock()
+	h.current = nil
+	h.project = append(h.project, "bug::other")
+	h.body = "It crashes on load."
+	h.labelResp = `{"labels":[{"name":"type::bug","reason":"crash"},{"name":"bug::other","reason":"nil"}]}`
+	h.mu.Unlock()
+	if out = run(); h.labels() != "" {
+		t.Errorf("set half a pair: %s %+v", h.labels(), out.Labels)
+	}
+}
+
+func TestCheckLabels(t *testing.T) {
+	h := &fakeIssueHost{
+		project: []string{"type::bug", "area::ui"},
+		repoCfg: "labels:\n  allow: [\"type::*\"]\n  deny: [\"type::*\"]\n  require: {\"type::bug\": [\"bug::*\"]}\n",
+	}
+	srv := httptest.NewServer(h.handler(t))
+	defer srv.Close()
+	r := newRunner(t, srv.URL+"/llm")
+	r.Cfg.GitHub.APIURL, r.Cfg.GitHub.Host, r.Cfg.GitHub.Token = srv.URL, "github.com", "t"
+	w, cfgErr, err := r.CheckLabels(context.Background(), "https://github.com/o/r/issues/42", nil)
+	if err != nil || cfgErr != nil || len(w) != 2 || !strings.Contains(w[0], "removes every") || !strings.Contains(w[1], "matches no project label") {
+		t.Errorf("warnings %q, %v %v", w, cfgErr, err)
+	}
+	if h.llmCalls != 0 {
+		t.Error("called the model")
+	}
+	if _, _, err := r.CheckLabels(context.Background(), "https://github.com/o/r", nil); err == nil {
+		t.Error("a repository URL isn't accepted")
+	}
+}

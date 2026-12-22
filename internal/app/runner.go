@@ -647,7 +647,7 @@ func labelState(state *vcs.BotState) *review.LabelState {
 func (r *Runner) labelInput(ctx context.Context, c vcs.Client, pr *vcs.PR, rc config.RepoConfig, prev *review.LabelState) *review.LabelInput {
 	li := &review.LabelInput{}
 	if prev != nil {
-		li.Prev, li.PrevSHA, li.BotAdded = prev.Picks, prev.SHA, prev.BotAdded
+		li.Prev, li.PrevSHA, li.PrevLeftOut, li.BotAdded = prev.Picks, prev.SHA, prev.LeftOut, prev.BotAdded
 	}
 	lab, ok := c.(vcs.Labeler)
 	if !ok || c.Platform() == vcs.Local {
@@ -665,6 +665,7 @@ func (r *Runner) labelInput(ctx context.Context, c vcs.Client, pr *vcs.PR, rc co
 		return li
 	}
 	li.Available, li.Current, li.CanApply = avail, current, true
+	r.warnLabels(rc.Labels, avail)
 	return li
 }
 
@@ -688,7 +689,7 @@ func (r *Runner) applyLabels(ctx context.Context, c vcs.Client, pr *vcs.PR, res 
 			}
 		}
 	}
-	res.LabelState = &review.LabelState{Picks: res.Labels.Suggested, SHA: pr.HeadSHA, BotAdded: review.BotLabelsAfter(li, added, removed)}
+	res.LabelState = &review.LabelState{Picks: res.Labels.Suggested, LeftOut: review.LeftOutPairs(res.Labels), SHA: pr.HeadSHA, BotAdded: review.BotLabelsAfter(li, added, removed)}
 }
 
 // DiagramOutcome is what a diagram-only run did.

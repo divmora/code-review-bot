@@ -21,7 +21,7 @@ For webhook-driven reviews across many repositories, with a queue, chat commands
 
 - **Inline comments** on the changed lines, with severity (🔴 critical · 🟠 major · 🟡 minor · 🔵 nitpick), an explanation, and a **one-click committable suggestion** in GitHub or GitLab syntax.
 - **A walkthrough comment**: summary, a *Changes* table grouping related files, estimated review effort, plus details on what was reviewed, skipped and filtered. It is edited in place on every run, not re-posted.
-- **Labels** (optional, `labels.mode: suggest|apply` in `.codereview.yaml`, or `--labels`): picks the project's own labels for the change (type, area, bug kind) from those `labels.allow` matches, with a reason each, in a *Suggested labels* line of the walkthrough; `apply` also sets them. It never creates a label, keeps at most one per scope (`type::…`), never touches a label or scope a person set, and removes only labels it added itself that no longer fit. `labels.suggest_only` labels are shown but never set. A re-run on the same commit keeps the same labels; Bitbucket (no PR labels) gets suggestions from the exact names in the patterns. The result JSON has `labels` (`suggested`, `applied`, `removed`, `skipped`) and `labels_usage`.
+- **Labels** (optional, `labels.mode: suggest|apply` in `.codereview.yaml`, or `--labels`): picks the project's own labels for the change (type, area, bug kind) from those `labels.allow` matches, with a reason each, in a *Suggested labels* line of the walkthrough; `apply` also sets them. It never creates a label, keeps at most one per scope (`type::…`), never touches a label or scope a person set, and removes only labels it added itself that no longer fit. `labels.suggest_only` labels are shown but never set. `labels.deny` and `labels.require` are [rules kept in code](#label-rules). A re-run on the same commit keeps the same labels; Bitbucket (no PR labels) gets suggestions from the exact names in the patterns. The result JSON has `labels` (`suggested`, `applied`, `removed`, `skipped`) and `labels_usage`.
 - **Issue labels**: `codereview labels <ISSUE_URL>` picks labels for a GitLab or GitHub issue with the same `labels` settings and rules, from the issue's title, description and current labels (no diff). It prints them; with `--post` it writes one comment listing them with a reason each (edited in place on a re-run) and, in `apply` mode, sets them. `.codereview.yaml` is read from the default branch. There is no model call when no project label matches `labels.allow`, when the issue already has a label in every scope the patterns cover, or when its text hasn't changed since the last run. A label the bot set and a person removed is never set again on that issue. `--labels suggest|apply` overrides `labels.mode` (off by default: nothing is picked). `--format json` gives `labels`, `labels_usage`, `model`, `posted`, and `skipped`/`skip_reason` or `covered` when nothing was picked. Bitbucket Cloud issues have no labels.
 - **A flow diagram** (optional, `diagram: auto|always` in `.codereview.yaml`, or `--diagram`): a Mermaid sequence diagram of the flow the change adds or alters, in a collapsed *Changed flow* section of the walkthrough. Participants are files and symbols from the diff (or named externals; anything else is marked *inferred*), changed steps are highlighted and steps with findings point to them. The model returns the flow as data and the bot writes the Mermaid, so it always parses and can't carry links or markup. `auto` draws only when the change spans several layers; an incremental review keeps the diagram unless its files changed. `codereview review --diagram-only --post` draws it for the current head from the last review without reviewing again (the console's `@bot diagram`). Its tokens are reported as `diagram_usage`.
 - **Incremental reviews**: after a new push only files changed since the last reviewed commit go to the model. Comments already on the PR are recognised and never posted twice.
@@ -165,7 +165,7 @@ The CLI is designed to be driven by schedulers such as Divmora Code Review Conso
 |---|---|
 | Which PR | the URL argument, or detected from GitHub Actions, GitLab CI or Bitbucket Pipelines variables |
 | Engine config | `--config codereview.yaml`, or the YAML itself in `CODEREVIEW_CONFIG_YAML` (model profiles, limits; reference keys with `api_key_env`). Lookup order: `--config`, `$CODEREVIEW_CONFIG` (a path), `$CODEREVIEW_CONFIG_YAML`, then `./codereview.yaml`; a file in the working directory never replaces the env var. See [Configuration files and precedence](#configuration-files-and-precedence) |
-| Checking input | `codereview config validate [--format json]`: rejects unknown keys, unknown providers, unresolvable models and invalid `CODEREVIEW_OVERRIDES`, without calling a model. Exit `1` when invalid |
+| Checking input | `codereview config validate [--format json] [--labels-from URL]`: rejects unknown keys, unknown providers, unresolvable models and invalid `CODEREVIEW_OVERRIDES`, without calling a model. `warnings` lists settings that are valid but can't work as written. Exit `1` when invalid |
 | Secrets | environment only: provider keys, `GITHUB_TOKEN`, `GITLAB_TOKEN` |
 | Per-repo admin settings | `CODEREVIEW_OVERRIDES` JSON: `profile`, `max_comments`, `min_severity`, `model`, `auto_review`, `drafts`, `instructions`, `diagram`, `labels`, `learnings`. They win over the repository's `.codereview.yaml`; CLI flags win over them |
 | Output | `--format json`: the full result (findings, summary, usage, `model` and the review `profile`; each finding has its `body`, `suggestion`, the verifier's `verdict` and `verdict_reason`, and with `--post` the `url` of its inline comment), plus `posted`, `rejected` and `pr_url`, and with `--approve` also `approval` and `approval_reason`; `"merged_during_review": true` (or `closed_during_review`) when the PR was merged or closed while it was reviewed (see [Merges during a review](#pushes-during-a-review)); `"stale": true` and `current_head_sha` when a newer commit was pushed during the review (see [Pushes during a review](#pushes-during-a-review)); `{"skipped": true, "skip_reason": ...}` when skipped |
@@ -173,6 +173,27 @@ The CLI is designed to be driven by schedulers such as Divmora Code Review Conso
 | Exit code | `0` success, `1` error, `3` a finding met `--fail-on` (or the config's `fail_on`) |
 
 The summary footer lists the `@bot` chat commands (`@bot review`, `@bot full review`, `@bot help`, `@bot <question>`) only with `review.commands: true` in the operator config. Set it when a webhook service such as the console answers them; the CLI runs once and can't. A repository's `.codereview.yaml` can't set it. Before 0.9 this was the `--commands` flag, which is removed.
+
+## Label rules
+
+Two label rules are enforced in code, for pull requests and issues alike, instead of depending on the model to follow `labels.instructions`:
+
+```yaml
+labels:
+  mode: apply
+  allow: ["type::*", "bug::*", "maintenance::*"]
+  deny: ["type::ignore"]              # never suggested or set, wins over allow
+  require:                            # labels that go together
+    "type::bug": ["bug::*"]
+    "type::maintenance": ["maintenance::*"]
+```
+
+- **`deny`** takes the same patterns as `allow`. A denied label is removed before the model sees the list.
+- **`require`**: a label matching the key needs exactly one label matching each pattern with it, and such a companion is only used with its parent (no `bug::*` next to `type::feature`). Labels people already set count. Companions must be allowed too. When the model's answer breaks a rule it is asked once more, with the rule named (`asked_again` in the JSON). What still breaks it is left out, listed in the walkthrough or issue comment, and never half-applied: if one label of a pair can only be suggested, so is the other.
+- In the result JSON each `labels.skipped` entry has the `label`, a `reason` for people and a `rule` for programs: `not_allowed`, `denied`, `scope_taken`, `set_by_person`, `companion_missing` (either half of a pair without the other), `over_limit` or `removed_by_person`.
+- `codereview config validate` warns about rules that can't work, such as a `deny` that covers all of `allow`. With `--labels-from <PR or issue URL>` it reads that project's labels and `.codereview.yaml` and also warns when a `require` pattern matches no project label. Runs log the same warnings.
+
+The model gets each label's description from the code host (its first 160 characters), so that is a good place for "when to use".
 
 ## Scores and verification
 
@@ -425,7 +446,7 @@ Set it in `.codereview.yaml` or with `--profile`. The profile also sets the defa
 | `ping` | Test each model in the chain |
 | `eval` | Measure review quality per model on a benchmark of known bugs: recall, precision, tokens, latency, JSON failures. Flags: `--models`, `--cases`, `--case`, `--builtin`, `--runs`, `--profile`, `--verify-model`, `--line-slack`, `--concurrency`, `--format text\|markdown\|json`, `--output`, `--from`, `--list`. See [docs/tested-models.md](docs/tested-models.md) |
 | `learn` | Turn a reply to a review comment into a team learning (JSON on stdin) |
-| `config validate` | Check the config strictly (unknown keys, providers, model chain, verify model) and `CODEREVIEW_OVERRIDES`; `--format json` for programs |
+| `config validate` | Check the config strictly (unknown keys, providers, model chain, verify model) and `CODEREVIEW_OVERRIDES`; `--labels-from <PR or issue URL>` also checks the [label rules](#label-rules) against that project's labels and `.codereview.yaml`; `--format json` for programs |
 | `version` | Print version |
 
 Common flags: `--config`, `--model`, `--verbose`.

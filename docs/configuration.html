@@ -184,6 +184,8 @@
         <tr><td><code>labels.mode</code></td><td><code>off</code></td><td><code>--labels</code></td><td><code>off</code>, <code>suggest</code> (a line in the walkthrough) or <code>apply</code> (also set them).</td></tr>
         <tr><td><code>labels.allow</code></td><td></td><td></td><td>Patterns of the project's labels that may be used, e.g. <code>type::*</code>.</td></tr>
         <tr><td><code>labels.suggest_only</code></td><td></td><td></td><td>Shown, never set, even in <code>apply</code> mode.</td></tr>
+        <tr><td><code>labels.deny</code></td><td></td><td></td><td>Never suggested or set, wins over <code>labels.allow</code>, e.g. <code>type::ignore</code>.</td></tr>
+        <tr><td><code>labels.require</code></td><td></td><td></td><td>Labels that go together, e.g. <code>"type::bug": ["bug::*"]</code>: the first needs exactly one of each companion pattern, and a companion is never used without it.</td></tr>
         <tr><td><code>labels.max</code></td><td><code>4</code></td><td></td><td>Labels per PR, at most 10.</td></tr>
         <tr><td><code>labels.instructions</code></td><td></td><td></td><td>How to choose labels.</td></tr>
         <tr><td><code>auto_review.enabled</code></td><td><code>true</code></td><td><code>--auto</code> applies these</td><td>Review on pushes.</td></tr>
@@ -209,7 +211,8 @@
  "model": "claude", "auto_review": true, "drafts": false,
  "instructions": "added to the repository's",
  "diagram": "auto",
- "labels": {"mode": "suggest", "allow": ["type::*"]},
+ "labels": {"mode": "suggest", "allow": ["type::*", "bug::*"],
+            "deny": ["type::ignore"], "require": {"type::bug": ["bug::*"]}},
  "learnings": [{"text": "...", "path": "api/**"}]}</pre></div>
 
     <h2 id="env">Environment variables</h2>

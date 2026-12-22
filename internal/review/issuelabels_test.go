@@ -10,16 +10,16 @@ import (
 
 func TestIssueCovered(t *testing.T) {
 	cands := []labelCandidate{{Label: vcs.Label{Name: "type::bug"}}, {Label: vcs.Label{Name: "type::feature"}}, {Label: vcs.Label{Name: "area::ui"}}}
-	if issueCovered(cands, []string{"type::bug"}) {
+	if issueCovered(cands, []string{"type::bug"}, nil) {
 		t.Error("area scope is open")
 	}
-	if !issueCovered(cands, []string{"type::feature", "area::ui"}) {
+	if !issueCovered(cands, []string{"type::feature", "area::ui"}, nil) {
 		t.Error("all scopes set")
 	}
-	if issueCovered(append(cands, labelCandidate{Label: vcs.Label{Name: "backend"}}), []string{"type::feature", "area::ui"}) {
+	if issueCovered(append(cands, labelCandidate{Label: vcs.Label{Name: "backend"}}), []string{"type::feature", "area::ui"}, nil) {
 		t.Error("an unscoped candidate is never covered")
 	}
-	if issueCovered(nil, nil) {
+	if issueCovered(nil, nil, nil) {
 		t.Error("no candidates")
 	}
 }
@@ -27,11 +27,11 @@ func TestIssueCovered(t *testing.T) {
 func TestIssueInputHash(t *testing.T) {
 	is := &vcs.Issue{Title: "a", Body: "b"}
 	c := []labelCandidate{{Label: vcs.Label{Name: "x"}}, {Label: vcs.Label{Name: "y"}}}
-	h := issueInputHash(is, c, "")
-	if h != issueInputHash(is, []labelCandidate{c[1], c[0]}, "") {
+	h := issueInputHash(is, c, config.Labels{})
+	if h != issueInputHash(is, []labelCandidate{c[1], c[0]}, config.Labels{}) {
 		t.Error("order of candidates changed the hash")
 	}
-	if h == issueInputHash(&vcs.Issue{Title: "a", Body: "b2"}, c, "") || h == issueInputHash(is, c[:1], "") || h == issueInputHash(is, c, "i") {
+	if h == issueInputHash(&vcs.Issue{Title: "a", Body: "b2"}, c, config.Labels{}) || h == issueInputHash(is, c[:1], config.Labels{}) || h == issueInputHash(is, c, config.Labels{Instructions: "i"}) {
 		t.Error("hash ignores an input")
 	}
 }
