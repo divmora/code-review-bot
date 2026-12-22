@@ -202,6 +202,7 @@ func texts(line string) []string {
 func (cf *crossFile) findLeftovers(ctx context.Context, in Input, fc *fileCache, files []*diff.File, contents map[string]string) {
 	// What the change itself writes is not left behind.
 	added := map[string]map[int]bool{}
+	done := map[string]bool{}
 	for _, f := range files {
 		added[f.Path] = f.AddedLines()
 	}
@@ -210,6 +211,10 @@ func (cf *crossFile) findLeftovers(ctx context.Context, in Input, fc *fileCache,
 			continue
 		}
 		for _, lo := range replacedTerms(f) {
+			if done[lo.term] {
+				continue // the same change in several files: say it once
+			}
+			done[lo.term] = true
 			sites := map[string][]int{}
 			total := 0
 			for _, p := range sortedMapKeys(contents) {

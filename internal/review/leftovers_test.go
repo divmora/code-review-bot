@@ -118,6 +118,13 @@ func TestLeftoversAndHiddenDefinitions(t *testing.T) {
 		t.Error("a test that still uses the old name is not a leftover")
 	}
 
+	// The same replacement in a second file isn't repeated.
+	twice := in
+	twice.Files = append(twice.Files[:1:1], mod(t, "web/more.js", "@@ -1 +1 @@\n-  saveWithBlob(data, name);\n+  bridgeDownload(data, name);"))
+	if p := reviewPrompts(t, twice, 0)[0]; strings.Count(p, "<still_used old=") != 1 {
+		t.Error("a leftover shown more than once")
+	}
+
 	// At the base commit the search is out of date for changed files, but
 	// their new content isn't.
 	in.SearchAtBase = true
