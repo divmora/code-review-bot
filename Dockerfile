@@ -16,6 +16,9 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} \
 # lacks (e.g. CVE-2026-105437, unfixed in bookworm and trixie as of 2026-12).
 # `apt-get upgrade` pulls in security fixes published after the base image was
 # built, such as perl-base (CVE-2026-151129), which the base image ships.
+# The base image also ships Canonical's pebble service manager outside any
+# package, so apt can't patch it: unused here, it is removed because scanners
+# flag the Go release it is built with (CVE-2026-97048, CVE-2026-97050).
 FROM ubuntu:26.04
 ARG VERSION=0.0.0-dev
 LABEL org.opencontainers.image.title="code-review-bot" \
@@ -26,7 +29,7 @@ LABEL org.opencontainers.image.title="code-review-bot" \
       org.opencontainers.image.vendor="DIVMORA Technologies"
 RUN apt-get update && apt-get upgrade -y --no-install-recommends \
     && apt-get install -y --no-install-recommends ca-certificates git \
-    && rm -rf /var/lib/apt/lists/* \
+    && rm -rf /var/lib/apt/lists/* /usr/bin/pebble /var/lib/pebble \
     && git config --system --add safe.directory '*' \
     && useradd --system --uid 10001 --home /home/app --create-home app
 COPY --from=builder /out/codereview /usr/local/bin/codereview
