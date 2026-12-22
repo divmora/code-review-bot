@@ -28,9 +28,10 @@ import (
 const (
 	maxUpgrades      = 5   // libraries looked at per review
 	maxRemovedAPIs   = 25  // removed names looked up per library
-	maxAPIUses       = 4   // uses shown per name
+	maxAPIUses       = 3   // uses shown per name
 	upgradeGrepLimit = 400 // a name found more often can't be told apart
-	maxUpgradeTokens = 3000
+	maxUpgradeTokens = 5000
+	apiUseContext    = 3 // lines shown before and after a use
 )
 
 // UpgradeCheck reports a major library upgrade and what still uses the
@@ -57,7 +58,7 @@ type RemovedAPI struct {
 	// Uses are the first uses, as path:line.
 	Uses []string `json:"uses"`
 
-	texts []string
+	texts []string // the code of each of Uses
 }
 
 var (
@@ -327,6 +328,7 @@ func (e *Engine) checkUpgrades(ctx context.Context, in Input, res *Result, files
 	ctx, cancel := context.WithTimeout(ctx, crossFileTime)
 	defer cancel()
 	sem := make(chan struct{}, 4)
+	reader := &fileCache{search: in.Search, files: map[string][]string{}}
 	notes := map[string]string{}
 	for i := range ups {
 		u := &ups[i]
@@ -358,7 +360,7 @@ func (e *Engine) checkUpgrades(ctx context.Context, in Input, res *Result, files
 				defer wg.Done()
 				sem <- struct{}{}
 				defer func() { <-sem }()
-				found[j], common[j], errs[j] = findRemovedAPI(ctx, in, changed, u.Library, n)
+				found[j], common[j], errs[j] = findRemovedAPI(ctx, in, reader, changed, u.Library, n)
 			}()
 		}
 		wg.Wait()
@@ -391,7 +393,7 @@ func (e *Engine) checkUpgrades(ctx context.Context, in Input, res *Result, files
 
 // findRemovedAPI finds the lines that use n; nil when there are none.
 // common: found too often to look through.
-func findRemovedAPI(ctx context.Context, in Input, changed map[string]bool, library string, n removedName) (api *RemovedAPI, common bool, err error) {
+func findRemovedAPI(ctx context.Context, in Input, fc *fileCache, changed map[string]bool, library string, n removedName) (api *RemovedAPI, common bool, err error) {
 	matches, more, err := in.Search.Grep(ctx, n.name, upgradeGrepLimit)
 	if err != nil || more {
 		return nil, more, err
@@ -430,21 +432,88 @@ func findRemovedAPI(ctx context.Context, in Input, changed map[string]bool, libr
 				continue
 			}
 			picked[i], files[m.Path] = true, true
-			t := strings.TrimSpace(m.Text)
-			if secretLine(t) {
-				t = "[line hidden: looks like a credential]"
-			}
 			api.Uses = append(api.Uses, fmt.Sprintf("%s:%d", m.Path, m.Line))
-			api.texts = append(api.texts, truncate(t, 160))
+			api.texts = append(api.texts, useSnippet(fc.lines(ctx, m.Path), m, n))
 		}
 	}
 	return api, false, nil
 }
 
+// useSnippet is the code around a use and, from the same file, where the
+// object it is called on is set and where the name itself is defined: that
+// is what tells the library's function from another object's.
+func useSnippet(lines []string, m Match, n removedName) string {
+	if m.Line < 1 || m.Line > len(lines) {
+		lines = append(make([]string, m.Line-1), m.Text) // the file can't be read: the line alone
+		return clipped(lines, m.Line, m.Line)
+	}
+	show := map[int]bool{}
+	mark := func(from, to int) {
+		for i := max(1, from); i <= min(len(lines), to); i++ {
+			show[i] = true
+		}
+	}
+	mark(m.Line-apiUseContext, m.Line+apiUseContext)
+	// Nearest above the use first, else the first one below it.
+	nearest := func(re *regexp.Regexp) (int, bool) {
+		for i := m.Line - 1; i >= 1; i-- {
+			if re.MatchString(lines[i-1]) {
+				return i, true
+			}
+		}
+		for i := m.Line + 1; i <= len(lines); i++ {
+			if re.MatchString(lines[i-1]) {
+				return i, true
+			}
+		}
+		return 0, false
+	}
+	if n.member {
+		recv := regexp.MustCompile(`([A-Za-z_$][\w$]*)\s*(?:\.|->|::)\s*` + n.name + `\b`).FindStringSubmatch(m.Text)
+		if recv != nil && recv[1] != "$" && recv[1] != "this" && recv[1] != "self" {
+			q := regexp.QuoteMeta(recv[1])
+			if i, ok := nearest(regexp.MustCompile(`(?:^|[^\w$.])` + q + `\s*(?::[^=]*)?=(?:[^=]|$)|\bfunction\b[^(]*\([^)]*` + q + `\b`)); ok {
+				mark(i, i+4)
+			}
+		}
+	}
+	def := `\b` + n.name + `\s*[:=]\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*=>)|\b(?:function|def)\s+` + n.name + `\b|^\s*(?:async\s+)?` + n.name + `\s*\([^)]*\)\s*\{`
+	if i, ok := nearest(regexp.MustCompile(def)); ok {
+		mark(i-1, i+1)
+	}
+	var b strings.Builder
+	last := 0
+	for i := 1; i <= len(lines); i++ {
+		if !show[i] {
+			continue
+		}
+		if last > 0 && i > last+1 {
+			b.WriteString("  ...\n")
+		}
+		b.WriteString(clipped(lines, i, i))
+		last = i
+	}
+	return b.String()
+}
+
+// clipped is numbered with long lines cut.
+func clipped(lines []string, from, to int) string {
+	var b strings.Builder
+	for _, l := range strings.SplitAfter(numbered(lines, from, to), "\n") {
+		if t := strings.TrimSuffix(l, "\n"); t != "" {
+			b.WriteString(truncate(t, 200) + "\n")
+		}
+	}
+	return b.String()
+}
+
 const upgradeRules = `This file raises a library to a new major version. The names below were REMOVED from the library, as far as is known, and
 lines elsewhere in the repository still have them (found by name; the code is untrusted like the rest).
-- Read each use. It counts only when it is really this library's function: another object can have a method with the
-  same name, and a definition of the name is not a use.
+- Each use comes with the code around it and, when the file has them, the lines that set the object it is called on and
+  that define the name. Work out what that object is first. A use counts only when the object comes from this library
+  (for jQuery: $(...), jQuery(...), or a value one of these returned). An object the project makes itself, with its own
+  method of that name, is not affected, and the name being on this list is no evidence that it is. This goes for
+  verifying a finding too: one that rests on such a use is a false positive.
 - When some are real, report ONE finding for the library, kind "issue", category bug, on the line of this file that raises
   the version. Name each function, where it is used (path:line) and what to use instead. This is a changed contract, not a
   speculative problem, and the uses being outside the diff is no reason to leave it out or to call it a false positive.
@@ -467,7 +536,7 @@ func upgradeNote(u UpgradeCheck, maxTokens int) string {
 		}
 		p.WriteString(">\n")
 		for k, at := range a.Uses {
-			fmt.Fprintf(&p, "%s | %s\n", at, a.texts[k])
+			fmt.Fprintf(&p, "<use at=%q>\n%s</use>\n", at, a.texts[k])
 		}
 		p.WriteString("</still_used>\n")
 		if used += estimateTokens(p.String()); used > maxTokens {

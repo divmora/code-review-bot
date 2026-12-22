@@ -158,7 +158,7 @@ func TestUpgradeFindsRemovedFunctions(t *testing.T) {
 			continue // no candidate findings: the pass is optional
 		}
 		for _, want := range []string{`<upgrade_note library="jquery" from="^2.1.4" to="^3.7.1" line="7">`, `replacement=".addBack()"`,
-			"public/scripts/ng-grid.js:2 | var p = obj.parents().andSelf()", "public/scripts/ng-grid.js:3 | $.swap(p[0], props, fn);"} {
+			`<use at="public/scripts/ng-grid.js:2">`, "    2 | var p = obj.parents().andSelf()", "    3 | $.swap(p[0], props, fn);"} {
 			if !strings.Contains(p, want) {
 				t.Errorf("prompt lacks %q:\n%s", want, p)
 			}
@@ -206,5 +206,43 @@ func TestUpgradeCheckProblems(t *testing.T) {
 	l.CrossFile.Enabled = &off
 	if res, err := (&Engine{LLM: m, Limits: l, Logger: quiet, FindingsOnly: true}).Run(context.Background(), upgradeInput(t, used)); err != nil || res.Upgrades != nil || m.prompt(upgradeSchema) != "" {
 		t.Errorf("cross_file off still checks upgrades: %v", err)
+	}
+}
+
+// A real-model run took the project's own queue.size() for jQuery's: the
+// model only saw the matching line, not what queue is.
+func TestUseSnippetShowsTheObject(t *testing.T) {
+	src := strings.Split(`var queue = {
+  items: [],
+  a: 1,
+  b: 2,
+  c: 3,
+  d: 4,
+  size: function () { return this.items.length; }
+};
+one();
+two();
+three();
+four();
+five();
+if (queue == null) { return; }
+six();
+seven();
+eight();
+nine();
+el.attr("n", queue.size());
+ten();`, "\n")
+	got := useSnippet(src, Match{Path: "a.js", Line: 19, Text: src[18]}, removedName{name: "size", member: true})
+	for _, want := range []string{"    1 | var queue = {", "    7 |   size: function ()", "  ...", "   19 | el.attr", "   20 | ten();"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("lacks %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "three();") {
+		t.Errorf("too much:\n%s", got)
+	}
+	// Not readable: the matching line alone.
+	if got := useSnippet(nil, Match{Line: 3, Text: "x.size()"}, removedName{name: "size", member: true}); got != "    3 | x.size()\n" {
+		t.Errorf("got %q", got)
 	}
 }
