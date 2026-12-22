@@ -1,0 +1,18 @@
+title: "Upgrade jQuery to 3.7.1"
+description: |
+  Moves the report page and the package to the current jQuery.
+language: javascript
+# Needs a repository search: jQuery 3 removed .andSelf() and $.swap(), and
+# public/js/grid.js, which the diff doesn't touch, calls both, so the report
+# grid throws on load.
+expect:
+  - id: removed-jquery-functions
+    path: package.json
+    start_line: 7
+    categories: [bug, reliability]
+    note: "public/js/grid.js still calls .andSelf() and $.swap(), which jQuery 3 removed."
+acceptable:
+  - id: same-problem-on-the-page
+    path: public/pages/report.html
+    start_line: 5
+    note: "The same problem, reported where the page loads jQuery."

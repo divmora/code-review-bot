@@ -142,7 +142,7 @@
         <tr><td><code>max_files</code></td><td><code>150</code></td><td>PRs with more reviewable files are skipped.</td></tr>
         <tr><td><code>full_file_max_lines</code></td><td><code>800</code></td><td>Files up to this size are sent whole for context.</td></tr>
         <tr><td><code>context_lines</code></td><td><code>60</code></td><td>Larger files: lines sent around each change.</td></tr>
-        <tr><td><code>cross_file.enabled</code></td><td><code>true</code></td><td>Add call sites and definitions from other files to the prompts, found with <code>git grep</code> in a checkout that has the PR's head commit.</td></tr>
+        <tr><td><code>cross_file.enabled</code></td><td><code>true</code></td><td>Add call sites and definitions from other files to the prompts, found with <code>git grep</code> in a checkout that has the PR's head commit. Also looks up functions that a major library upgrade removes.</td></tr>
         <tr><td><code>cross_file.max_symbols</code></td><td><code>16</code></td><td>Symbols looked up per review.</td></tr>
         <tr><td><code>cross_file.max_call_sites</code></td><td><code>3</code></td><td>Call sites shown per changed function or type.</td></tr>
         <tr><td><code>cross_file.max_tokens</code></td><td><code>6000</code></td><td>Related code per prompt; never takes a batch past <code>batch_tokens</code>.</td></tr>

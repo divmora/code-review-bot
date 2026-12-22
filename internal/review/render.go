@@ -116,6 +116,9 @@ type SummaryOptions struct {
 	// Ended is a note that the PR was merged or closed while it was
 	// reviewed (issue #84); "" for none.
 	Ended string
+	// NotApproved says why this review doesn't approve the PR; "" when it
+	// does, or when approvals are off.
+	NotApproved string
 }
 
 // Markers around the bot's block in the PR description.
@@ -206,6 +209,9 @@ func SummaryMarkdown(res *Result, opts SummaryOptions) string {
 	b.WriteString(strings.TrimSpace(res.Summary) + "\n\n")
 	if opts.Ended != "" {
 		b.WriteString("> [!NOTE]\n> " + opts.Ended + "\n\n")
+	}
+	if opts.NotApproved != "" {
+		b.WriteString("> [!NOTE]\n> **Not approved by this review:** " + escapeInline(opts.NotApproved) + ".\n\n")
 	}
 	if len(res.ConfigChanges) > 0 {
 		b.WriteString("> [!NOTE]\n> This PR changes the review configuration (" + codeList(res.ConfigChanges) + "). ")
@@ -342,6 +348,9 @@ func SummaryMarkdown(res *Result, opts SummaryOptions) string {
 			names[i] = "`" + g + "`"
 		}
 		fmt.Fprintf(&b, "- **Guidelines:** %s\n", strings.Join(names, ", "))
+	}
+	for _, u := range res.Upgrades {
+		b.WriteString("- **Major upgrade:** " + upgradeLine(u) + "\n")
 	}
 	if res.Usage.InputTokens > 0 {
 		fmt.Fprintf(&b, "- **Tokens:** %d in / %d out\n", res.Usage.InputTokens, res.Usage.OutputTokens)
