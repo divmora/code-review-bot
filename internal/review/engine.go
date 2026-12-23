@@ -221,6 +221,9 @@ type Result struct {
 	// Previous says what became of the previous review's open findings:
 	// fixed, dismissed (thread resolved, code unchanged) or still open.
 	Previous *PreviousFindings `json:"previous_findings,omitempty"`
+	// Replies are the open findings whose replies were checked against the
+	// code; the accepted ones were dropped.
+	Replies []ReplyCheck `json:"reply_checks,omitempty"`
 	// Carried are earlier findings not reported again whose code didn't
 	// change: not posted, but they count towards the scores and block an
 	// approval like any open finding.
@@ -387,6 +390,7 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 		if len(res.Unchanged) > 0 {
 			res.Summary = "No new reviewable changes since the last review."
 		}
+		e.checkReplies(ctx, res, &in)
 		e.keepOpen(res, in)
 		res.Duration = time.Since(start)
 		return res, nil
@@ -592,6 +596,7 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 	crossCheckMissing(res, res.Repeated, files)
 	e.rankAndCap(res, in, kept)
 	res.SeverityMix = severityMix(append(append([]Finding{}, res.Findings...), res.Overflow...))
+	e.checkReplies(ctx, res, &in)
 	e.reconcile(res, in)
 	if !e.FindingsOnly {
 		e.walkthrough(ctx, res, in, files)
@@ -1317,6 +1322,11 @@ func (e *Engine) walkthrough(ctx context.Context, res *Result, in Input, files [
 		fmt.Fprintf(&b, "\nPrevious scores (at %s): quality %d, security %d, maintainability %d. Keep each score unless this update changes it; "+
 			"when you change a score, say why in score_reasons in a few words.\n", shortSHA(in.PrevScoresSHA), p.Quality, p.Security, p.Maintainability)
 	}
+	for _, c := range res.Replies {
+		if c.Accepted {
+			fmt.Fprintf(&b, "Dropped since the previous scores, because a reply showed it was wrong; don't count it: [%s/%s] %s:%d %s\n", c.Severity, c.Category, c.Path, c.Line, c.Title)
+		}
+	}
 	if in.Repo.Poem != nil && *in.Repo.Poem {
 		b.WriteString("\nInclude a poem.")
 	} else {
@@ -1423,7 +1433,12 @@ func (e *Engine) anchor(res *Result, in Input, reasons map[string]string) {
 	if prev == nil || res.Scores == nil {
 		return
 	}
-	if in.PR != nil && in.PrevScoresSHA != "" && in.PrevScoresSHA == in.PR.HeadSHA {
+	answered := map[string]int{}
+	if res.Previous != nil {
+		answered = res.Previous.answeredBy
+	}
+	sameCommit := in.PR != nil && in.PrevScoresSHA != "" && in.PrevScoresSHA == in.PR.HeadSHA
+	if sameCommit && len(answered) == 0 {
 		sc := *prev
 		res.Scores = &sc
 		return
@@ -1437,6 +1452,14 @@ func (e *Engine) anchor(res *Result, in Input, reasons map[string]string) {
 		prevOpen = OpenFindings(fs)
 	}
 	sc, changes := anchorScores(*prev, *res.Scores, res.scoreFindings(), prevOpen, reasons, res.Previous)
+	if sameCommit { // only a finding dropped after a reply raises a score
+		for _, d := range scoreDimensions {
+			if k := d[0]; answered[k] == 0 || sc.getKey(k) < prev.getKey(k) {
+				sc.setKey(k, prev.getKey(k))
+			}
+		}
+		changes = slices.DeleteFunc(changes, func(c ScoreChange) bool { return sc.Get(c.Name) != c.To })
+	}
 	res.Scores, res.ScoreChanges = &sc, changes
 }
 

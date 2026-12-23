@@ -281,8 +281,11 @@ func SummaryMarkdown(res *Result, opts SummaryOptions) string {
 	} else if res.ScoresNote != "" {
 		b.WriteString("_No scores this time: " + escapeInline(res.ScoresNote) + "._\n\n")
 	}
-	if pf := res.Previous; pf != nil && pf.Fixed+pf.Dismissed > 0 {
+	if pf := res.Previous; pf != nil && pf.Fixed+pf.Dismissed+pf.Answered > 0 {
 		fmt.Fprintf(&b, "Earlier findings: %d fixed, %d dismissed, %d still open.", pf.Fixed, pf.Dismissed, pf.StillOpen)
+		if pf.Answered > 0 {
+			fmt.Fprintf(&b, " %d dropped after a reply.", pf.Answered)
+		}
 		if pf.Dismissed > 0 {
 			b.WriteString(" Dismissed means resolved without a code change; those still count towards the scores.")
 		}
@@ -296,6 +299,7 @@ func SummaryMarkdown(res *Result, opts SummaryOptions) string {
 		}
 		b.WriteString("\n")
 	}
+	b.WriteString(repliesSection(res.Replies))
 	if res.Effort > 0 {
 		fmt.Fprintf(&b, "## Estimated code review effort\n\n🎯 %d (%s) | ⏱️ %s minutes\n\n", res.Effort, effortLabel[res.Effort], effortMinutes[res.Effort])
 	}
@@ -408,6 +412,24 @@ func SummaryMarkdown(res *Result, opts SummaryOptions) string {
 	return b.String()
 }
 
+// repliesSection says what checking the replies to earlier findings gave, so
+// that whoever replied knows why a finding went or still counts.
+func repliesSection(checks []ReplyCheck) string {
+	if len(checks) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("**Replies checked against the code:**\n")
+	for _, c := range checks {
+		fmt.Fprintf(&b, "- %s: %s (%s, `%s:%d`)", c.outcome(), escapeInline(truncate(c.Title, 120)), c.Severity, c.Path, c.Line)
+		if c.Reason != "" {
+			b.WriteString(". " + escapeInline(truncate(c.Reason, 400)))
+		}
+		b.WriteString("\n")
+	}
+	return b.String() + "\n"
+}
+
 // ReviewHeader is the body of the GitHub review that carries inline comments.
 func ReviewHeader(n int) string {
 	return fmt.Sprintf("**Actionable comments posted: %d**", n)
@@ -515,6 +537,9 @@ func Text(res *Result, color bool) string {
 			}
 		}
 		b.WriteString("\n")
+	}
+	for _, c := range res.Replies {
+		fmt.Fprintf(&b, "%s\n", paint("2", fmt.Sprintf("reply to %s:%d %s: %s. %s", c.Path, c.Line, c.Title, c.outcome(), c.Reason)))
 	}
 	for _, t := range res.Truncated {
 		b.WriteString(paint("33", "truncated: ") + t + "\n")

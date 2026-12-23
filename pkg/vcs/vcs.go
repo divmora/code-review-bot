@@ -114,6 +114,11 @@ type PostedComment struct {
 	Fingerprint string
 	// Resolved: its thread is resolved (known on GitLab; false elsewhere).
 	Resolved bool
+	// Body is the comment's text, without the title and hidden tags.
+	Body string
+	// Replies are what people (not bots) answered in its thread, oldest
+	// first.
+	Replies []string
 }
 
 var titleRe = regexp.MustCompile(`(?m)^\*\*(.+?)\*\*\s*$`)
@@ -130,7 +135,23 @@ func parsePosted(path string, line int, body string) (PostedComment, bool) {
 	if m := fpRe.FindStringSubmatch(body); m != nil {
 		pc.Fingerprint = m[1]
 	}
+	text := body
+	if loc := titleRe.FindStringIndex(text); loc != nil {
+		text = text[loc[1]:]
+	}
+	pc.Body = strings.TrimSpace(hiddenRe.ReplaceAllString(text, ""))
 	return pc, true
+}
+
+// hiddenRe matches HTML comments: the bot's tags, and text a reply hides
+// from the people reading the thread.
+var hiddenRe = regexp.MustCompile(`(?s)<!--.*?(?:-->|$)`)
+
+// addReply keeps a person's reply to the comment, as readers see it.
+func (pc *PostedComment) addReply(body string) {
+	if t := strings.TrimSpace(hiddenRe.ReplaceAllString(body, "")); t != "" {
+		pc.Replies = append(pc.Replies, t)
+	}
 }
 
 // Client is a code host connection.

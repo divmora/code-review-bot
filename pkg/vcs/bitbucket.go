@@ -223,6 +223,9 @@ type bbComment struct {
 		To   *int   `json:"to"`
 		From *int   `json:"from"`
 	} `json:"inline"`
+	Parent *struct {
+		ID int64 `json:"id"`
+	} `json:"parent"`
 }
 
 // selfUUID is the token account's UUID: only its comments are the bot's.
@@ -260,6 +263,12 @@ func (b *BitbucketClient) BotState(ctx context.Context, pr *PR) (*BotState, erro
 	}
 	st := &BotState{Fingerprints: map[string]bool{}}
 	var pick summaryPick
+	type reply struct {
+		to   int64
+		body string
+	}
+	byID := map[int64]int{} // bot comment ID -> index in st.Comments
+	var replies []reply
 	err = b.pages(ctx, b.prPath(pr.Ref)+"/comments?pagelen=100", func(values json.RawMessage) error {
 		var page []bbComment
 		if err := json.Unmarshal(values, &page); err != nil {
@@ -272,6 +281,9 @@ func (b *BitbucketClient) BotState(ctx context.Context, pr *PR) (*BotState, erro
 			body := fromBitbucketMarkdown(c.Content.Raw)
 			own := bitbucketTrusted(self, c.User.UUID, c.User.Type)
 			if !own && !b.signed(pr.Ref, body) {
+				if c.Parent != nil && c.User.Type != "app_user" {
+					replies = append(replies, reply{c.Parent.ID, body})
+				}
 				continue // only the bot's own comments, or signed ones (issue #21)
 			}
 			if c.Inline == nil && isSummary(body) {
@@ -286,12 +298,18 @@ func (b *BitbucketClient) BotState(ctx context.Context, pr *PR) (*BotState, erro
 					line = *c.Inline.From
 				}
 				if pc, ok := parsePosted(c.Inline.Path, line, body); ok {
+					byID[c.ID] = len(st.Comments)
 					st.Comments = append(st.Comments, pc)
 				}
 			}
 		}
 		return nil
 	})
+	for _, r := range replies {
+		if i, ok := byID[r.to]; ok {
+			st.Comments[i].addReply(r.body)
+		}
+	}
 	pick.apply(st)
 	return st, err
 }

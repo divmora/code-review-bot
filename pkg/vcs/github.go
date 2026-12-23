@@ -225,8 +225,16 @@ func (g *GitHubClient) BotState(ctx context.Context, pr *PR) (*BotState, error) 
 		return nil, err
 	}
 	pick.apply(st)
+	type reply struct {
+		to   int64
+		body string
+	}
+	byID := map[int64]int{} // bot comment ID -> index in st.Comments
+	var replies []reply
 	err = g.pages(ctx, fmt.Sprintf("/repos/%s/pulls/%d/comments?per_page=100", repoPath(pr.Repo), pr.Number), func(raw []byte) error {
 		var page []struct {
+			ID           int64    `json:"id"`
+			InReplyTo    int64    `json:"in_reply_to_id"`
 			Body         string   `json:"body"`
 			Path         string   `json:"path"`
 			Line         *int     `json:"line"`
@@ -238,6 +246,9 @@ func (g *GitHubClient) BotState(ctx context.Context, pr *PR) (*BotState, error) 
 		}
 		for _, c := range page {
 			if !githubTrusted(self, c.User) && !g.signed(pr.Ref, c.Body) {
+				if c.InReplyTo != 0 && c.User.Type != "Bot" {
+					replies = append(replies, reply{c.InReplyTo, c.Body})
+				}
 				continue // only the bot's own comments, or signed ones (issue #21)
 			}
 			collectFingerprints(c.Body, st.Fingerprints)
@@ -248,11 +259,17 @@ func (g *GitHubClient) BotState(ctx context.Context, pr *PR) (*BotState, error) 
 				line = *c.OriginalLine
 			}
 			if pc, ok := parsePosted(c.Path, line, c.Body); ok {
+				byID[c.ID] = len(st.Comments)
 				st.Comments = append(st.Comments, pc)
 			}
 		}
 		return nil
 	})
+	for _, r := range replies {
+		if i, ok := byID[r.to]; ok {
+			st.Comments[i].addReply(r.body)
+		}
+	}
 	return st, err
 }
 
