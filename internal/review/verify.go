@@ -53,7 +53,9 @@ preexisting: answer it for every finding. Some come with an <earlier_code> block
 in another file, that the finding's lines replace. True when those lines had the same problem with the same effect, so
 that the change only touched it in passing (moved, renamed, reformatted, or edited another part of the lines). This says
 nothing against the finding: an old problem is still "confirmed". False when the change adds the problem, makes it worse
-or easier to reach, copies it to a new place, when the earlier code doesn't show it, or without <earlier_code>. A comment or message that calls something old is not proof.
+or easier to reach, copies it to a new place, when the earlier code doesn't show it, or without <earlier_code>. False
+too when this pull request sets out to fix or replace that very thing and leaves part of it undone: an incomplete fix is
+about this change. A comment or message that calls something old is not proof.
 
 Then look for a clearly missed MAJOR or CRITICAL issue in the changed lines, especially in access rules, routing, roles
 and ownership: check every actor the rule must cover, including privileged or admin accounts and users acting on their
