@@ -3,6 +3,7 @@ package review
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 
 	"github.com/divmora/code-review-bot/internal/llm"
@@ -114,6 +115,31 @@ type verifyOutput struct {
 	} `json:"missed"`
 }
 
+// keepVerdicts keeps the first usable verdict of each of n findings and
+// returns the positions of the findings without one.
+func (o *verifyOutput) keepVerdicts(n int) (left []int) {
+	seen := make([]bool, n)
+	kept := o.Verdicts[:0]
+	for _, vd := range o.Verdicts {
+		k := int(vd.ID) - 1
+		if k < 0 || k >= n || seen[k] {
+			continue
+		}
+		switch vd.Verdict {
+		case "confirmed", "false_positive", "speculative", "question":
+			seen[k] = true
+			kept = append(kept, vd)
+		}
+	}
+	o.Verdicts = kept
+	for k, ok := range seen {
+		if !ok {
+			left = append(left, k)
+		}
+	}
+	return left
+}
+
 // Verification counts what the verification pass changed.
 type Verification struct {
 	Ran            bool   `json:"ran"`
@@ -123,8 +149,18 @@ type Verification struct {
 	Questions      int    `json:"questions"`
 	Added          int    `json:"added"`
 	Error          string `json:"error,omitempty"`
+	// Unanswered counts the findings the verifier gave no verdict on, also
+	// when asked again. They are kept as the reviewer wrote them.
+	Unanswered int `json:"unanswered,omitempty"`
 	// Removed lists what the verifier dropped, for auditing.
 	Removed []RemovedFinding `json:"removed,omitempty"`
+}
+
+func unanswered(v *Verification, sep string) string {
+	if v.Unanswered == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%s%d not checked (no answer)", sep, v.Unanswered)
 }
 
 // RemovedFinding is a finding the verifier judged a false positive.
@@ -188,15 +224,14 @@ func (e *Engine) verify(ctx context.Context, res *Result, in Input, byPath map[s
 	if e.VerifyLLM != nil {
 		verifier = e.VerifyLLM
 	}
-	var out verifyOutput
-	var usage llm.Usage
-	var err error
-	partial := ""
-	if sh != nil {
-		out, usage, partial, err = e.verifyShared(ctx, res, in, byPath, sh, findings, candidates)
-	} else {
+	ask := func(candidates []int) (out verifyOutput, usage llm.Usage, partial string, err error) {
+		if sh != nil {
+			return e.verifyShared(ctx, res, in, byPath, sh, findings, candidates)
+		}
 		out, usage, err = e.verifyPerStep(ctx, res, in, byPath, contents, notes, xf, findings, candidates, verifier)
+		return out, usage, "", err
 	}
+	out, usage, partial, err := ask(candidates)
 	if err != nil {
 		res.Verification = &Verification{Model: verifier.Name(), Error: err.Error()}
 		res.Errors = append(res.Errors, "verification: "+err.Error())
@@ -204,13 +239,30 @@ func (e *Engine) verify(ctx context.Context, res *Result, in Input, byPath map[s
 	}
 	res.Usage = res.Usage.Add(usage)
 	v := &Verification{Ran: true, Model: verifier.Name(), Error: partial}
+	// A model sometimes answers for only some of the findings. Ask once more
+	// for the rest; a batch whose call failed has had its retries.
+	left := out.keepVerdicts(len(candidates))
+	if len(left) > 0 && partial == "" {
+		again := make([]int, len(left))
+		for k, n := range left {
+			again[k] = candidates[n]
+		}
+		more, usage, _, err := ask(again)
+		res.Usage = res.Usage.Add(usage)
+		if err == nil {
+			more.keepVerdicts(len(again))
+			for _, vd := range more.Verdicts {
+				vd.ID = flexInt(left[int(vd.ID)-1] + 1)
+				out.Verdicts = append(out.Verdicts, vd)
+			}
+			left = out.keepVerdicts(len(candidates))
+		}
+	}
+	v.Unanswered = len(left)
 
 	drop := map[int]bool{}
 	for _, vd := range out.Verdicts {
 		n := int(vd.ID) - 1
-		if n < 0 || n >= len(candidates) {
-			continue
-		}
 		f := &findings[candidates[n]]
 		original := f.Severity
 		f.Verdict, f.VerdictReason = vd.Verdict, strings.TrimSpace(vd.Reason)
