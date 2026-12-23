@@ -38,6 +38,38 @@ func TestCodeStillThere(t *testing.T) {
 	}
 }
 
+// Duplicated code fixed by deleting one copy is fixed; a copy deleted
+// elsewhere, or code that only moved, is not.
+func TestCopyRemoved(t *testing.T) {
+	const save, set = "\tsave(p)\n", "\tpath = p\n"
+	at := func(line int) PrevFinding {
+		return PrevFinding{Path: "a.go", Start: line, End: line + 1, CodeHash: HashCode(save, set), CodeLines: 2}
+	}
+	twice := "func f() {\n" + save + set + "\n" + save + set + "\treturn\n}\n"
+	once := "func f() {\n" + save + set + "\treturn\n}\n"
+	apart := "func f() {\n" + save + set + "\treturn\n}\nfunc g() {\n" + save + set + "\tlog()\n}\n"
+	onlyG := "func f() {\n\treturn\n}\nfunc g() {\n" + save + set + "\tlog()\n}\n"
+	for _, c := range []struct {
+		name        string
+		before, now string
+		line        int
+		want        bool
+	}{
+		{"second of two in a row", twice, once, 5, true},
+		{"first of two in a row", twice, once, 2, true},
+		{"its own copy, another left", apart, onlyG, 2, true},
+		{"a copy elsewhere", apart, onlyG, 7, false},
+		{"both left", twice, "// new\n" + twice, 5, false},
+		{"moved", once, "// new\n\n" + once, 2, false},
+		{"all gone", twice, "func f() {}\n", 5, false}, // CodeStillThere's case
+		{"last review's file unknown", "", once, 5, false},
+	} {
+		if got := CopyRemoved([]byte(c.before), []byte(c.now), at(c.line)); got != c.want {
+			t.Errorf("%s: %v", c.name, got)
+		}
+	}
+}
+
 // Issue #15: three Major findings, all threads resolved; the next
 // incremental review reported nothing. Only the one whose code changed is
 // fixed, and only its dimension rises.
