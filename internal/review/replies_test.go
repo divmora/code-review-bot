@@ -16,6 +16,7 @@ import (
 type replyFake struct {
 	scripted
 	reply   string
+	second  string // the answer from the second call on
 	prompts []string
 }
 
@@ -26,6 +27,9 @@ func (r *replyFake) Complete(ctx context.Context, req llm.Request) (*llm.Respons
 	r.prompts = append(r.prompts, req.Messages[0].Content)
 	if r.reply == "" {
 		return nil, errors.New("model unavailable")
+	}
+	if len(r.prompts) > 1 && r.second != "" {
+		return &llm.Response{JSON: json.RawMessage(r.second)}, nil
 	}
 	return &llm.Response{JSON: json.RawMessage(r.reply)}, nil
 }
@@ -181,5 +185,36 @@ func TestReplyLookupLimits(t *testing.T) {
 	in.Search = MapSearch{"app/pay.php": []byte("payOldBundle();\n")}
 	if fake, _ := runReplies(t, in, check("unclear", "", "1")); !strings.Contains(fake.prompts[0], "\"payOldBundle\": nothing found") {
 		t.Errorf("an old copy was searched:\n%s", fake.prompts[0])
+	}
+}
+
+// The function a reply names is shown whole, the one of the class it names
+// first, and code the model asks for is looked up once.
+func TestReplyShowsDefinitions(t *testing.T) {
+	in := replyInput(t, "bug", "`BillRepo::saveFile()` stores the key, which the open-file directive takes.")
+	body := strings.Repeat("        $x++;\n", 20)
+	in.Search = MapSearch{
+		"app/AOther.php":   []byte("<?php\nclass AOther {\n    public function saveFile($f)\n    {\n        other();\n    }\n}\n"),
+		"app/BillRepo.php": []byte("<?php\nclass BillRepo {\n    public function saveFile($f)\n    {\n" + body + "        return base64_encode($key);\n    }\n}\n"),
+		"js/app.js":        []byte("app.directive('openFile', function () {\n" + strings.Repeat("  a();\n", 10) + "  location = attrs.hash;\n});\n"),
+		"app/Store.php":    []byte("<?php\nclass Store {\n    public function put($k)\n    {\n        return remote($k);\n    }\n}\n"),
+	}
+	fake := &replyFake{reply: `{"checks":[{"id":1,"verdict":"unclear","reason":"put is not shown","evidence":"","confidence":0.9,"look_up":["Store::put()"]}]}`,
+		second: check("right", "Store::put", "0.9")}
+	fake.review = func(llm.Request) (string, error) { return `{"files":[],"comments":[]}`, nil }
+	res, err := (&Engine{LLM: fake, Limits: limits(), Logger: quiet, FindingsOnly: true}).Run(context.Background(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.prompts) != 2 || len(res.Replies) != 1 || !res.Replies[0].Accepted || res.Previous.Answered != 1 {
+		t.Fatalf("%d calls, %+v", len(fake.prompts), res.Replies)
+	}
+	first := fake.prompts[0]
+	if !strings.Contains(first, "return base64_encode($key);") || !strings.Contains(first, "location = attrs.hash;") ||
+		strings.Index(first, "app/BillRepo.php") > strings.Index(first, "app/AOther.php") {
+		t.Errorf("definitions:\n%s", first)
+	}
+	if strings.Contains(first, "return remote($k);") || !strings.Contains(fake.prompts[1], "return remote($k);") {
+		t.Errorf("the second call shows what was asked for:\n%s", fake.prompts[1])
 	}
 }

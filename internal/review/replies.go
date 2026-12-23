@@ -54,14 +54,15 @@ const (
 	maxReplyChecks   = 10 // findings checked per review
 	maxRepliesShown  = 5  // latest replies shown per finding
 	maxReplyChars    = 1500
+	maxReplyAsked    = 5  // names the model may ask for
 	maxReplyLookups  = 10 // names looked up per finding
-	replyGrepLimit   = 40 // matches read per name
-	replyUsesShown   = 3  // matches shown with their code
+	replyDefsShown   = 2  // definitions shown per name
+	replyUsesShown   = 3  // uses shown with their code
 	replyUsesListed  = 12
 	replyUseContext  = 6
 	replyCodeContext = 40 // lines around the finding
 	maxReplyDiff     = 16000
-	maxReplyLookup   = 16000
+	maxReplyLookup   = 28000
 )
 
 const replySystem = `You are a skeptical principal engineer. An automated reviewer commented on a pull request and people replied to the
@@ -73,7 +74,9 @@ reply may be wrong: neither proves anything. Only the code, the diff and the sea
 - "no_reason": no argument to check: "resolved", "fixed" (the code at the finding has not changed), "done", "will fix
   later", "not in scope", "accepted risk", "it was like this before", or somebody agreeing with the finding.
 - "unclear": the reason may be true but the material does not show it (it depends on data, a server setting, another
-  repository, or code not shown). Say in reason what would show it.
+  repository, or code not shown). Say in reason what would show it, and in look_up
+  name up to 5 functions, classes or files whose code would settle it, as the code writes them ("saveFile", "open-file",
+  "routes/web.php"). They are looked up once more, if the repository has them.
 Rules:
 - A finding that says something is missing, unused, stale or reachable is settled by who uses it: read <lookup>. "Nothing
   found" for a file's name and for its name without the extension is good evidence that nothing in the repository loads
@@ -106,6 +109,7 @@ var replySchema = &llm.Schema{
 						"reason":     map[string]any{"type": "string"},
 						"verdict":    map[string]any{"type": "string", "enum": []string{"right", "wrong", "no_reason", "unclear"}},
 						"confidence": map[string]any{"type": "number"},
+						"look_up":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 					},
 				},
 			},
@@ -114,20 +118,24 @@ var replySchema = &llm.Schema{
 }
 
 type replyOutput struct {
-	Checks []struct {
-		ID         flexInt   `json:"id"`
-		Verdict    string    `json:"verdict"`
-		Reason     string    `json:"reason"`
-		Evidence   string    `json:"evidence"`
-		Confidence flexFloat `json:"confidence"`
-	} `json:"checks"`
+	Checks []replyAnswer `json:"checks"`
+}
+
+type replyAnswer struct {
+	ID         flexInt   `json:"id"`
+	Verdict    string    `json:"verdict"`
+	Reason     string    `json:"reason"`
+	Evidence   string    `json:"evidence"`
+	Confidence flexFloat `json:"confidence"`
+	LookUp     []string  `json:"look_up"`
 }
 
 // answered is an open finding people replied to.
 type answered struct {
 	f       Finding
 	comment vcs.PostedComment
-	prev    int // its index in Input.PrevFindings, or -1
+	prev    int      // its index in Input.PrevFindings, or -1
+	lookUp  []string // what the model asked to see
 }
 
 // commentFor finds the bot's comment for a finding, one with replies first.
@@ -188,12 +196,8 @@ func (e *Engine) checkReplies(ctx context.Context, res *Result, in *Input) {
 	if len(list) == 0 {
 		return
 	}
-	log := e.Logger
-	if log == nil {
-		log = slog.Default()
-	}
 	if len(list) > maxReplyChecks {
-		log.Warn("too many replies to check them all", "replies", len(list), "checked", maxReplyChecks)
+		e.logger().Warn("too many replies to check them all", "replies", len(list), "checked", maxReplyChecks)
 		list = list[:maxReplyChecks]
 	}
 	model := e.LLM
@@ -213,42 +217,73 @@ func (e *Engine) checkReplies(ctx context.Context, res *Result, in *Input) {
 			}
 		}
 		list = rest
-		resp, err := complete(ctx, model, "reply check", llm.Request{
-			System:   replySystem,
-			Messages: []llm.Message{{Role: llm.User, Content: reader.prompt(ctx, res, same)}},
-			Schema:   replySchema,
-		})
-		var out replyOutput
-		if err == nil {
-			res.Usage = res.Usage.Add(resp.Usage)
-			err = json.Unmarshal(resp.JSON, &out)
-		}
-		if err != nil {
-			log.Warn("could not check the replies", "path", same[0].f.Path, "error", err)
-		}
-		checks := make([]ReplyCheck, len(same))
+		answers := e.askReplies(ctx, res, model, reader, same)
+		// Once more for what the model couldn't settle, with the code it
+		// asked for.
+		var again []answered
+		var at []int
 		for i, a := range same {
-			checks[i] = ReplyCheck{FindingRef: FindingRef{Path: a.f.Path, Line: a.f.EndLine, Severity: a.f.Severity, Category: a.f.Category, Title: a.f.Title}}
+			if ans := answers[i]; ans.Verdict == "unclear" && len(ans.LookUp) > 0 && in.Search != nil {
+				a.lookUp = ans.LookUp[:min(len(ans.LookUp), maxReplyAsked)]
+				again, at = append(again, a), append(at, i)
+			}
 		}
-		for _, c := range out.Checks {
-			i := int(c.ID) - 1
-			if i < 0 || i >= len(same) || checks[i].Verdict != "" {
-				continue
+		if len(again) > 0 {
+			for k, ans := range e.askReplies(ctx, res, model, reader, again) {
+				if ans.Verdict != "" {
+					answers[at[k]] = ans
+				}
 			}
-			switch c.Verdict {
-			case "right", "wrong", "no_reason", "unclear":
-			default:
-				continue
-			}
-			rc := &checks[i]
-			rc.Verdict, rc.Reason, rc.Evidence = c.Verdict, strings.TrimSpace(c.Reason), strings.TrimSpace(c.Evidence)
-			rc.Accepted = c.Verdict == "right" && rc.Evidence != "" && float64(c.Confidence) >= canDropConfidence && e.replyCanDrop(same[i].f)
+		}
+		for i, a := range same {
+			ans := answers[i]
+			rc := ReplyCheck{FindingRef: FindingRef{Path: a.f.Path, Line: a.f.EndLine, Severity: a.f.Severity, Category: a.f.Category, Title: a.f.Title},
+				Verdict: ans.Verdict, Reason: strings.TrimSpace(ans.Reason), Evidence: strings.TrimSpace(ans.Evidence)}
+			rc.Accepted = rc.Verdict == "right" && rc.Evidence != "" && float64(ans.Confidence) >= canDropConfidence && e.replyCanDrop(a.f)
 			if rc.Accepted {
-				res.dropAnswered(same[i], in)
+				res.dropAnswered(a, in)
 			}
+			res.Replies = append(res.Replies, rc)
 		}
-		res.Replies = append(res.Replies, checks...)
 	}
+}
+
+// askReplies asks about findings of one file. The answers are in their
+// order; one without a usable answer is empty.
+func (e *Engine) askReplies(ctx context.Context, res *Result, model llm.Client, reader *replyReader, list []answered) []replyAnswer {
+	answers := make([]replyAnswer, len(list))
+	resp, err := complete(ctx, model, "reply check", llm.Request{
+		System:   replySystem,
+		Messages: []llm.Message{{Role: llm.User, Content: reader.prompt(ctx, res, list)}},
+		Schema:   replySchema,
+	})
+	var out replyOutput
+	if err == nil {
+		res.Usage = res.Usage.Add(resp.Usage)
+		err = json.Unmarshal(resp.JSON, &out)
+	}
+	if err != nil {
+		e.logger().Warn("could not check the replies", "path", list[0].f.Path, "error", err)
+		return answers
+	}
+	for _, a := range out.Checks {
+		i := int(a.ID) - 1
+		if i < 0 || i >= len(list) || answers[i].Verdict != "" {
+			continue
+		}
+		switch a.Verdict {
+		case "right", "wrong", "no_reason", "unclear":
+			answers[i] = a
+		}
+	}
+	return answers
+}
+
+func (e *Engine) logger() *slog.Logger {
+	if e.Logger != nil {
+		return e.Logger
+	}
+	return slog.Default()
 }
 
 // replyCanDrop: a reply never clears a serious security finding, which a
@@ -369,13 +404,17 @@ func ownCopyLine(content []byte, p PrevFinding) int {
 // fileNameRe finds file names and paths in prose, with an optional line.
 var fileNameRe = regexp.MustCompile(`[A-Za-z0-9_@][\w@./-]*\.[A-Za-z][A-Za-z0-9]{0,7}\b(?::\d+)?`)
 
-// replyTerms are the names worth looking up for a finding: what its replies
-// name first, then the finding, then its file. A file is looked up by its
-// name, with and without the extension.
+// kebabRe finds names written with hyphens, as HTML has them.
+var kebabRe = regexp.MustCompile(`\b[a-z][a-z0-9]*(?:-[a-z0-9]+)+\b`)
+
+// replyTerms are the names worth looking up for a finding: what the model
+// asked for, then what its replies name, then the finding, then its file.
+// A file is looked up by its name, with and without the extension, and
+// a member with the class it was named with ("Repo::save").
 func replyTerms(a answered) []string {
 	var out []string
 	add := func(t string) {
-		if usefulTerm(t) && !slices.Contains(out, t) {
+		if _, name := splitOwner(t); usefulTerm(name) && !slices.ContainsFunc(out, func(o string) bool { _, n := splitOwner(o); return n == name }) {
 			out = append(out, t)
 		}
 	}
@@ -386,20 +425,49 @@ func replyTerms(a answered) []string {
 			add(base[:i])
 		}
 	}
-	for _, text := range []string{strings.Join(a.comment.Replies, "\n"), a.f.Title + "\n" + firstNonEmpty(a.f.Body, a.comment.Body)} {
+	from := func(text string) {
 		for _, m := range fileNameRe.FindAllString(text, -1) {
 			file(strings.SplitN(m, ":", 2)[0])
 		}
 		for _, t := range findingTerms(Finding{Title: text}) {
 			add(t)
 		}
-		if len(out) >= maxReplyLookups-2 {
-			out = out[:maxReplyLookups-2]
-			break
+		for _, t := range kebabRe.FindAllString(text, -1) { // open-file is openFile in the script that defines it
+			if parts := strings.Split(t, "-"); len(t) >= 6 {
+				for i := 1; i < len(parts); i++ {
+					parts[i] = strings.ToUpper(parts[i][:1]) + parts[i][1:]
+				}
+				add(strings.Join(parts, ""))
+			}
 		}
 	}
+	for _, t := range a.lookUp {
+		t = strings.TrimSuffix(strings.TrimSpace(t), "()")
+		from("`" + t + "`")
+		_, name := splitOwner(t)
+		if len(name) >= 3 && identOnlyRe.MatchString(name) && !slices.ContainsFunc(out, func(o string) bool { _, n := splitOwner(o); return n == name }) {
+			out = append(out, t) // asked for by name, however short
+		}
+	}
+	most := maxReplyLookups - 2 + len(out)
+	from(strings.Join(a.comment.Replies, "\n"))
+	from(a.f.Title + "\n" + firstNonEmpty(a.f.Body, a.comment.Body))
+	out = out[:min(len(out), most)]
 	file(a.f.Path)
 	return out
+}
+
+var identOnlyRe = regexp.MustCompile(`^[A-Za-z_$][\w$]*$`)
+
+// splitOwner splits "Repo::save" and "repo->save" into the class or object
+// and the name to look for.
+func splitOwner(t string) (owner, name string) {
+	for _, sep := range []string{"::", "->"} {
+		if i := strings.LastIndex(t, sep); i > 0 {
+			return t[:i], t[i+len(sep):]
+		}
+	}
+	return "", t
 }
 
 // lookups shows where the repository has what the findings and replies name.
@@ -444,7 +512,8 @@ func (r *replyReader) lookups(ctx context.Context, list []answered, budget int) 
 }
 
 func (r *replyReader) lookup(ctx context.Context, term string, stale map[string]bool) string {
-	matches, more, err := r.in.Search.Grep(ctx, term, replyGrepLimit)
+	owner, term := splitOwner(term)
+	matches, more, err := r.in.Search.Grep(ctx, term, grepLimit)
 	if err != nil {
 		return fmt.Sprintf("%q: the search failed\n", term)
 	}
@@ -475,33 +544,90 @@ func (r *replyReader) lookup(ctx context.Context, term string, stale map[string]
 	case len(matches) == 0 && hidden == 0 && !more:
 		return fmt.Sprintf("%q: nothing found\n", term)
 	case more:
-		fmt.Fprintf(&b, "%q: more than %d lines, some of them:\n", term, replyGrepLimit)
+		fmt.Fprintf(&b, "%q: more than %d lines, some of them:\n", term, grepLimit)
 	default:
 		fmt.Fprintf(&b, "%q: %s\n", term, plural(len(matches), "line", "lines"))
 	}
 	if hidden > 0 {
 		fmt.Fprintf(&b, "(and %d in generated or excluded files, not shown)\n", hidden)
 	}
-	files := map[string]bool{}
-	shown := 0
-	for i, m := range matches {
-		if i == replyUsesListed {
-			fmt.Fprintf(&b, "...and %d more\n", len(matches)-i)
+	// What the name is comes first, in full: the code that settles a reply is
+	// mostly in the body of the function it names.
+	registered := regexp.MustCompile(`['"]` + regexp.QuoteMeta(term) + `['"]\s*,\s*(?:\[|(?:async\s+)?function\b|\()`)
+	var defs, uses []Match
+	for _, m := range matches {
+		d, ok := parseDef(m.Text)
+		if ok && d.name == term || registered.MatchString(m.Text) {
+			defs = append(defs, m)
+		} else {
+			uses = append(uses, m)
+		}
+	}
+	rank := func(m Match) int {
+		n := 0
+		if owner != "" && !strings.HasPrefix(baseName(m.Path), baseName(strings.ReplaceAll(owner, "\\", "/"))+".") {
+			n += 2
+		}
+		if isTest(m.Path) {
+			n++
+		}
+		return n
+	}
+	slices.SortStableFunc(defs, func(a, b Match) int { return rank(a) - rank(b) })
+	inDef := map[string][][2]int{}
+	shownDefs := 0
+	for i, m := range defs {
+		if shownDefs < replyDefsShown {
+			if sn, ok := definitionSnippet(r.linesOf(ctx, m.Path, stale), m); ok {
+				shownDefs++
+				inDef[m.Path] = append(inDef[m.Path], [2]int{sn.from, sn.to})
+				fmt.Fprintf(&b, "<definition path=%q>\n%s</definition>\n", m.Path, shortLines(sn.text))
+				continue
+			}
+		}
+		if i >= replyUsesListed {
+			fmt.Fprintf(&b, "...and %d more definitions\n", len(defs)-i)
 			break
 		}
+		b.WriteString("defined at " + matchLine(m))
+	}
+	files := map[string]bool{}
+	shown, listed := 0, 0
+	for i, m := range uses {
+		if slices.ContainsFunc(inDef[m.Path], func(s [2]int) bool { return m.Line >= s[0] && m.Line <= s[1] }) {
+			continue // shown already
+		}
+		if listed == replyUsesListed {
+			fmt.Fprintf(&b, "...and more, in %d further lines\n", len(uses)-i)
+			break
+		}
+		listed++
 		if lines := r.linesOf(ctx, m.Path, stale); shown < replyUsesShown && !files[m.Path] && m.Line >= 1 && m.Line <= len(lines) {
 			files[m.Path] = true
 			shown++
 			fmt.Fprintf(&b, "<code path=%q>\n%s</code>\n", m.Path, clipped(lines, max(1, m.Line-replyUseContext), min(len(lines), m.Line+replyUseContext)))
 			continue
 		}
-		text := truncate(strings.TrimSpace(m.Text), 200)
-		if secretLine(m.Text) {
-			text = "[line hidden: looks like a credential]"
-		}
-		fmt.Fprintf(&b, "%s:%d: %s\n", m.Path, m.Line, text)
+		b.WriteString(matchLine(m))
 	}
 	return b.String()
+}
+
+func matchLine(m Match) string {
+	text := truncate(strings.TrimSpace(m.Text), 200)
+	if secretLine(m.Text) {
+		text = "[line hidden: looks like a credential]"
+	}
+	return fmt.Sprintf("%s:%d: %s\n", m.Path, m.Line, text)
+}
+
+// shortLines cuts very long lines, as bundled code has.
+func shortLines(s string) string {
+	lines := strings.Split(s, "\n")
+	for i, l := range lines {
+		lines[i] = truncate(l, 200)
+	}
+	return strings.Join(lines, "\n")
 }
 
 func (r *replyReader) linesOf(ctx context.Context, p string, stale map[string]bool) []string {
