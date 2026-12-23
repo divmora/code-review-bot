@@ -53,6 +53,9 @@ func TestFileUseForTheVerifier(t *testing.T) {
 	if got := fileUseBlock(context.Background(), Input{Search: search}, []Finding{{Path: "a.php", Title: "Missing check", Body: "`one()` has no check."}}); got != "" {
 		t.Errorf("no file named: %s", got)
 	}
+	if got := fileUse(context.Background(), Input{Search: search}, "database/migrations/2026_01_01_add_role.php"); !strings.Contains(got, "count it as used") {
+		t.Errorf("a file loaded by folder: %s", got)
+	}
 	if got := fileUse(context.Background(), Input{Search: search}, "src/db.js"); got != "" {
 		t.Errorf("a name too short to look up proves nothing: %s", got)
 	}

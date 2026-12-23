@@ -21,6 +21,12 @@ const (
 	maxFileUsesNamed = 5 // places named per file
 )
 
+// folderLoaded are folders whose files frameworks and tools load without
+// anything naming them: not being named says nothing about those.
+var folderLoaded = setOf("migrations", "migrate", "config", "conf", "commands", "console", "tasks", "jobs", "cron", "routes", "pages", "providers",
+	"listeners", "observers", "policies", "events", "middleware", "seeders", "seeds", "factories", "fixtures", "test", "tests", "__tests__", "spec",
+	"lang", "locales", "locale", "i18n", "translations", "plugins", "hooks", "bin", "scripts.d", ".github", "workflows")
+
 const fileUseNote = `<note>
 Files the candidate findings name that this pull request does not change, and which other lines of the repository name
 them, by file name or by the name without its extension. A finding whose problem lies in such a file (a stale copy, an
@@ -106,6 +112,9 @@ func fileUse(ctx context.Context, in Input, p string) string {
 		}
 	}
 	if len(uses) == 0 {
+		if slices.ContainsFunc(strings.Split(strings.ToLower(path.Dir(p)), "/"), func(d string) bool { return folderLoaded[d] }) {
+			return "not named elsewhere, which is normal for files in its folder: count it as used"
+		}
 		return "named nowhere else (searched for " + strings.Join(names, ", ") + ")"
 	}
 	out := fmt.Sprintf("named in %s:\n  %s", plural(len(uses), "other line", "other lines"), strings.Join(uses[:min(len(uses), maxFileUsesNamed)], "\n  "))
