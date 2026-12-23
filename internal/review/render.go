@@ -343,7 +343,7 @@ func SummaryMarkdown(res *Result, opts SummaryOptions) string {
 	}
 	b.WriteString("\n")
 	if v := res.Verification; v != nil && v.Ran {
-		fmt.Fprintf(&b, "- **Verification** (`%s`): %d confirmed · %d false positives removed · %d turned into questions · %d added\n", v.Model, v.Confirmed, v.FalsePositives, v.Questions, v.Added)
+		fmt.Fprintf(&b, "- **Verification** (`%s`): %d confirmed · %d false positives removed · %d turned into questions · %d added%s\n", v.Model, v.Confirmed, v.FalsePositives, v.Questions, v.Added, unanswered(v, " · "))
 	}
 	if len(res.Guidelines) > 0 {
 		names := make([]string, len(res.Guidelines))
@@ -535,7 +535,7 @@ func Text(res *Result, color bool) string {
 		for _, r := range v.Removed {
 			fmt.Fprintf(&b, "%s\n", paint("2", fmt.Sprintf("removed by verification: %s:%d %s (%s): %s", r.Path, r.Line, r.Title, r.Was, r.Reason)))
 		}
-		fmt.Fprintf(&b, "%s\n", paint("2", fmt.Sprintf("verification (%s): %d confirmed, %d false positives removed, %d questions, %d added", v.Model, v.Confirmed, v.FalsePositives, v.Questions, v.Added)))
+		fmt.Fprintf(&b, "%s\n", paint("2", fmt.Sprintf("verification (%s): %d confirmed, %d false positives removed, %d questions, %d added%s", v.Model, v.Confirmed, v.FalsePositives, v.Questions, v.Added, unanswered(v, ", "))))
 	}
 	if len(res.ConfigChanges) > 0 {
 		fmt.Fprintf(&b, "%s\n", paint("33", "note: this PR changes review config ("+strings.Join(res.ConfigChanges, ", ")+"); the target branch version was used"))

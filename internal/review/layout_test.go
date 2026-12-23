@@ -50,7 +50,11 @@ func (f *cachingFake) Complete(_ context.Context, req llm.Request) (*llm.Respons
 		if strings.Contains(text, "1. [minor/bug] b.go") {
 			verdict = "false_positive"
 		}
-		out = `{"verdicts":[{"id":1,"verdict":"` + verdict + `","reason":"r","confidence":0.9}],"missed":[]}`
+		second := ""
+		if strings.Contains(text, "2. [minor/bug] b.go") {
+			second = `,{"id":2,"verdict":"false_positive","reason":"r","confidence":0.9}`
+		}
+		out = `{"verdicts":[{"id":1,"verdict":"` + verdict + `","reason":"r","confidence":0.9}` + second + `],"missed":[]}`
 	case summarySchema:
 		out = `{"summary":"s","cohorts":[],"effort":2,"scores":{"quality":95,"security":97,"maintainability":90}}`
 	default:

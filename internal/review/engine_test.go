@@ -802,6 +802,7 @@ func TestTruncatedBatchIsSplit(t *testing.T) {
 			return fmt.Sprintf(`{"files":[{"path":%q,"summary":"Changes %s."}],"comments":[
 				{"path":%q,"start_line":4,"end_line":5,"severity":"major","category":"bug","title":"load() error ignored in %s","body":"Handle it.","confidence":0.9}]}`, in[0], in[0], in[0], in[0]), nil
 		},
+		verify:  `{"verdicts":[{"id":1,"verdict":"confirmed","reason":"r"},{"id":2,"verdict":"confirmed","reason":"r"}],"missed":[]}`,
 		summary: `{"summary":"s","cohorts":[],"effort":2,"poem":"","scores":{"quality":80,"security":80,"maintainability":80}}`,
 	}
 	res, err := (&Engine{LLM: fake, Limits: limits(), Logger: quiet}).Run(context.Background(), Input{Files: files, Repo: defaults()})
