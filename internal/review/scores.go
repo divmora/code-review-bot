@@ -34,6 +34,7 @@ const scoreRubric = `- scores: rate the change from 1 to 100 on three axes, judg
   naming, documentation). 90-100: excellent, nothing to fix. 75-89: good, minor issues. 50-74: real problems that
   should be fixed before merging. Below 50: serious defects.
   Base each score on the findings you are given (they are final: the verifier has already removed the false ones).
+  Findings marked as there before the change don't count: the change is not to blame for them.
   An axis with no finding scores 85 or more; with only minor findings, 55-88; with a major finding, 30-70; with a
   critical finding, 40 or less. Use the whole band: rate a small clean change higher than a large one with nits,
   and do not give every PR the same numbers.
@@ -49,7 +50,7 @@ func scoreCaps(fs []Finding) Scores {
 		}
 	}
 	for _, f := range fs {
-		if f.Kind == KindQuestion {
+		if !affectsScore(f) {
 			continue
 		}
 		var target *int
@@ -101,7 +102,7 @@ func scoreFloors(fs []Finding) Scores {
 func worstBy(fs []Finding) map[string]Severity {
 	out := map[string]Severity{}
 	for _, f := range fs {
-		if f.Kind == KindQuestion || !f.Severity.AtLeast(Minor) {
+		if !affectsScore(f) {
 			continue
 		}
 		k := dimensionOf(f.Category)
@@ -184,7 +185,7 @@ func dimensionOf(category string) string {
 func OpenFindings(fs []Finding) map[string]int {
 	out := map[string]int{}
 	for _, f := range fs {
-		if f.Kind == KindQuestion || !f.Severity.AtLeast(Minor) {
+		if !affectsScore(f) {
 			continue
 		}
 		out[dimensionOf(f.Category)]++

@@ -33,6 +33,8 @@ type PrevFinding struct {
 	// Removed: the finding is about removed code, which CodeHash then
 	// identifies: finding it in the file again means it was restored.
 	Removed bool `json:"removed,omitempty"`
+	// Preexisting is Finding.Preexisting.
+	Preexisting bool `json:"old,omitempty"`
 
 	// Changed is set by the caller before a review: the code at the
 	// finding changed (or the file is gone) since the previous review.
@@ -132,7 +134,11 @@ func findingCode(files []diff.File, f Finding) (hash string, n int) {
 	return "", 0
 }
 
-func affectsScore(f Finding) bool { return f.Kind != KindQuestion && f.Severity.AtLeast(Minor) }
+// staysOpen: a finding the next review must know of until it is fixed.
+func staysOpen(f Finding) bool { return f.Kind != KindQuestion && f.Severity.AtLeast(Minor) }
+
+// affectsScore: a problem the change is to blame for.
+func affectsScore(f Finding) bool { return staysOpen(f) && !f.Preexisting }
 
 func ref(p PrevFinding) FindingRef {
 	return FindingRef{Path: p.Path, Line: p.End, Severity: p.Severity, Category: p.Category, Title: p.Title}
@@ -186,15 +192,21 @@ func (e *Engine) reconcile(res *Result, in Input) {
 			pf.StillOpen++
 		case p.Changed:
 			pf.Fixed++
-			pf.fixedBy[k]++
+			if !p.Preexisting {
+				pf.fixedBy[k]++
+			}
 			pf.FixedList = append(pf.FixedList, ref(p))
 		default:
 			res.Carried = append(res.Carried, Finding{Path: p.Path, StartLine: p.Start, EndLine: p.End, Severity: p.Severity,
-				Category: p.Category, Title: p.Title, Fingerprint: p.Fingerprint, carried: &p})
-			pf.carriedBy[k]++
+				Category: p.Category, Title: p.Title, Fingerprint: p.Fingerprint, Preexisting: p.Preexisting, carried: &p})
+			if !p.Preexisting {
+				pf.carriedBy[k]++
+			}
 			if resolvedThread(p, in.Existing) {
 				pf.Dismissed++
-				pf.dismissedBy[k]++
+				if !p.Preexisting {
+					pf.dismissedBy[k]++
+				}
 				pf.DismissedList = append(pf.DismissedList, ref(p))
 			} else {
 				pf.StillOpen++
@@ -218,11 +230,11 @@ func (r *Result) scoreFindings() []Finding {
 }
 
 // openState is what the summary's state keeps for the next review: the
-// findings that count towards the scores, with the code they point at.
+// findings still open, with the code they point at.
 func (r *Result) openState(files []diff.File) []PrevFinding {
 	var out []PrevFinding
 	for _, f := range r.scoreFindings() {
-		if !affectsScore(f) || len(out) >= maxPrevFindings {
+		if !staysOpen(f) || len(out) >= maxPrevFindings {
 			continue
 		}
 		if f.carried != nil {
@@ -236,7 +248,7 @@ func (r *Result) openState(files []diff.File) []PrevFinding {
 			hash, n = removedCode(files, f)
 		}
 		out = append(out, PrevFinding{Path: f.Path, Start: f.StartLine, End: f.EndLine, Severity: f.Severity, Category: f.Category,
-			Title: f.Title, Fingerprint: f.Fingerprint, CodeHash: hash, CodeLines: n, Removed: f.removal})
+			Title: f.Title, Fingerprint: f.Fingerprint, CodeHash: hash, CodeLines: n, Removed: f.removal, Preexisting: f.Preexisting})
 	}
 	return out
 }
