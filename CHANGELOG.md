@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.20.0](https://github.com/divmora/code-review-bot/compare/v0.19.0...v0.20.0) (2026-12-23)
+
+
+### Features
+
+* **review:** old problems don't lower the scores ([#116](https://github.com/divmora/code-review-bot/issues/116)) ([1125868](https://github.com/divmora/code-review-bot/commit/11258689339603dafac541124d9437c44d7157e9))
+
+
+### Bug Fixes
+
+* **review:** ask the verifier again for the findings it skipped ([#118](https://github.com/divmora/code-review-bot/issues/118)) ([cc40366](https://github.com/divmora/code-review-bot/commit/cc40366e795ed0a2c1934c8455021b0d9a3e0e07))
+
 ## [0.19.0](https://github.com/divmora/code-review-bot/compare/v0.18.0...v0.19.0) (2026-12-22)
 
 
