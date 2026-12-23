@@ -17,7 +17,8 @@ type prevClient struct {
 	changed  []string
 	files    map[string]string // path → content at head; missing: gone
 	fetched  []string
-	noCompar bool // a force-push dropped the old commit
+	noCompar bool              // a force-push dropped the old commit
+	old      map[string]string // path → content at the last review, where it differs
 }
 
 func (c *prevClient) ChangedPaths(context.Context, *vcs.PR, string, string) ([]string, error) {
@@ -27,8 +28,11 @@ func (c *prevClient) ChangedPaths(context.Context, *vcs.PR, string, string) ([]s
 	return c.changed, nil
 }
 
-func (c *prevClient) FileContent(_ context.Context, _ *vcs.PR, path, _ string) ([]byte, error) {
+func (c *prevClient) FileContent(_ context.Context, _ *vcs.PR, path, ref string) ([]byte, error) {
 	c.fetched = append(c.fetched, path)
+	if b, ok := c.old[path]; ok && ref == "old" {
+		return []byte(b), nil
+	}
 	b, ok := c.files[path]
 	if !ok {
 		return nil, vcs.ErrNotFound
@@ -84,6 +88,27 @@ func TestPreviousFindingsChanged(t *testing.T) {
 	st, _ = json.Marshal(review.State{FileSummaries: map[string]string{}})
 	if out := r.previousFindings(context.Background(), c, &vcs.PR{HeadSHA: "new"}, &vcs.BotState{ReviewedSHA: "old", State: st}); out != nil {
 		t.Errorf("no findings kept: %+v", out)
+	}
+}
+
+// A duplicate fixed by deleting one copy counts as fixed, though the other
+// copy still holds the same code.
+func TestPreviousFindingsDuplicateRemoved(t *testing.T) {
+	dup := review.PrevFinding{Path: "pdf.go", Start: 3, End: 3, Severity: review.Minor, Category: "maintainability", Title: "saved twice",
+		CodeHash: review.HashCode("save(p)"), CodeLines: 1}
+	st, _ := json.Marshal(review.State{Findings: []review.PrevFinding{dup}})
+	c := &prevClient{changed: []string{"pdf.go"},
+		old:   map[string]string{"pdf.go": "func f() {\n\tsave(p)\n\tsave(p)\n}\n"},
+		files: map[string]string{"pdf.go": "func f() {\n\tsave(p)\n}\n"}}
+	r := &Runner{Logger: quiet}
+	out := r.previousFindings(context.Background(), c, &vcs.PR{HeadSHA: "new"}, &vcs.BotState{ReviewedSHA: "old", State: st})
+	if len(out) != 1 || !out[0].Changed {
+		t.Errorf("one copy deleted: %+v", out)
+	}
+	c.files["pdf.go"] = "// f saves.\n" + c.old["pdf.go"]
+	out = r.previousFindings(context.Background(), c, &vcs.PR{HeadSHA: "new"}, &vcs.BotState{ReviewedSHA: "old", State: st})
+	if len(out) != 1 || out[0].Changed {
+		t.Errorf("both copies left: %+v", out)
 	}
 }
 

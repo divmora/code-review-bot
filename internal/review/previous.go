@@ -91,16 +91,70 @@ func HashCode(lines ...string) string { return codeHash(normCode(lines)) }
 // CodeStillThere reports whether content still holds the code a
 // PrevFinding was reported on, anywhere in the file (moved code counts).
 func CodeStillThere(content []byte, p PrevFinding) bool {
-	if p.CodeHash == "" || p.CodeLines <= 0 {
+	return len(copiesOf(content, p)) > 0
+}
+
+// CopyRemoved reports whether the copy of the code p was reported on is
+// gone from now while another copy of it is left, as when duplicated code is
+// fixed by deleting one of the two. before is the file at the last review.
+// A copy deleted elsewhere in the file doesn't count.
+func CopyRemoved(before, now []byte, p PrevFinding) bool {
+	was, left := copiesOf(before, p), copiesOf(now, p)
+	if len(left) == 0 || len(left) >= len(was) {
 		return false
 	}
-	lines := normCode(strings.Split(string(content), "\n"))
-	for i := 0; i+p.CodeLines <= len(lines); i++ {
-		if codeHash(lines[i:i+p.CodeLines]) == p.CodeHash {
-			return true
+	start := p.Start
+	if start <= 0 {
+		start = p.End
+	}
+	own := was[0]
+	for _, c := range was[1:] {
+		if abs(c.line-start) < abs(own.line-start) {
+			own = c
 		}
 	}
-	return false
+	for _, c := range left {
+		if c.before == own.before && c.after == own.after {
+			return false
+		}
+	}
+	return true
+}
+
+// codeCopy is one place in a file that holds a finding's code: its first
+// line and the non-blank lines on either side ("" at the file's ends).
+type codeCopy struct {
+	line          int
+	before, after string
+}
+
+func copiesOf(content []byte, p PrevFinding) []codeCopy {
+	if p.CodeHash == "" || p.CodeLines <= 0 {
+		return nil
+	}
+	var lines []string // as normCode, with each line's number kept
+	var nos []int
+	for i, l := range strings.Split(string(content), "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			lines, nos = append(lines, l), append(nos, i+1)
+		}
+	}
+	var out []codeCopy
+	for i := 0; i+p.CodeLines <= len(lines); i++ {
+		end := i + p.CodeLines
+		if codeHash(lines[i:end]) != p.CodeHash {
+			continue
+		}
+		c := codeCopy{line: nos[i]}
+		if i > 0 {
+			c.before = lines[i-1]
+		}
+		if end < len(lines) {
+			c.after = lines[end]
+		}
+		out = append(out, c)
+	}
+	return out
 }
 
 // findingCode is the new-side code of a finding's lines from the diff.

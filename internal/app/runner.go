@@ -933,6 +933,19 @@ func (r *Runner) previousFindings(ctx context.Context, c vcs.Client, pr *vcs.PR,
 	contents := map[string][]byte{}
 	gone := map[string]bool{}
 	checked := 0
+	olds := map[string][]byte{}
+	before := func(path string) []byte { // the file at the last review; nil: unknown
+		b, ok := olds[path]
+		if !ok {
+			var err error
+			if b, err = c.FileContent(ctx, pr, path, from); err != nil {
+				r.Logger.Info("could not read a file as last reviewed", "path", path, "error", err)
+				b = nil
+			}
+			olds[path] = b
+		}
+		return b
+	}
 	for i := range out {
 		p := &out[i]
 		if changed != nil && !changed[p.Path] {
@@ -963,6 +976,9 @@ func (r *Runner) previousFindings(ctx context.Context, c vcs.Client, pr *vcs.PR,
 			p.Changed = true
 		case p.CodeHash != "":
 			p.Changed = !review.CodeStillThere(contents[p.Path], *p)
+			if !p.Changed && changed != nil { // one of several copies may have been deleted
+				p.Changed = review.CopyRemoved(before(p.Path), contents[p.Path], *p)
+			}
 		default: // the code wasn't kept: the file changing is all we know
 			p.Changed = changed != nil
 		}
