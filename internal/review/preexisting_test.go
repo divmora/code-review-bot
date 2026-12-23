@@ -16,7 +16,8 @@ func TestEarlierCode(t *testing.T) {
 	gone := mod(t, "old/config.php", "@@ -7 +6,0 @@\n-    'key' => env('APP_KEY', 'made-up-default'),")
 	moved := mod(t, "config/keys.php", "@@ -0,0 +1,3 @@\n+return [\n+  'key' => env('ENC_KEY', 'made-up-default'),\n+];")
 	moved.Status = diff.Added
-	files := map[string]*diff.File{f.Path: &f, gone.Path: &gone, moved.Path: &moved}
+	value := mod(t, "app/Crypt.php", "@@ -0,0 +1,2 @@\n+private const FALLBACK = \"made-up-default\";\n+private const MODE = \"cbc\";")
+	files := map[string]*diff.File{f.Path: &f, gone.Path: &gone, moved.Path: &moved, value.Path: &value}
 	for _, tc := range []struct {
 		path string
 		line int
@@ -26,6 +27,8 @@ func TestEarlierCode(t *testing.T) {
 		{"a.php", 4, ""},
 		{"config/keys.php", 2, "old/config.php:7"},
 		{"config/keys.php", 3, ""},
+		{"app/Crypt.php", 1, "old/config.php:7"},
+		{"app/Crypt.php", 2, ""},
 		{"none.php", 1, ""},
 	} {
 		var got []string
@@ -38,6 +41,9 @@ func TestEarlierCode(t *testing.T) {
 	}
 	if c := candidate(1, Finding{Path: "a.php", EndLine: 2, Title: "t"}, files); !strings.Contains(c, "<earlier_code>\n   a.php:2 - | old($a);\n") {
 		t.Errorf("candidate: %s", c)
+	}
+	if c := candidate(1, Finding{Path: "app/Crypt.php", EndLine: 1}, files); !strings.Contains(c, "old/config.php:7 (has the same quoted value") {
+		t.Errorf("candidate for a moved value: %s", c)
 	}
 	if c := candidate(1, Finding{Path: "a.php", EndLine: 4}, files); strings.Contains(c, "earlier_code") {
 		t.Errorf("candidate without earlier code: %s", c)
