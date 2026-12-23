@@ -13,7 +13,8 @@ import (
 // review that this review doesn't report again was either fixed (the code
 // at its location changed) or not: its thread was resolved with no change
 // (dismissed), or it is in code this review didn't look at again (still
-// open). Only fixed findings stop counting towards the scores.
+// open). Only fixed findings, and ones a reply showed to be wrong (see
+// checkReplies), stop counting towards the scores.
 
 // PrevFinding is a finding open at a review, kept in the summary's state
 // for the next review.
@@ -39,6 +40,13 @@ type PrevFinding struct {
 	// Changed is set by the caller before a review: the code at the
 	// finding changed (or the file is gone) since the previous review.
 	Changed bool `json:"-"`
+	// answered is set by checkReplies: a reply showed it was wrong.
+	answered bool
+}
+
+func carriedFinding(p PrevFinding) Finding {
+	return Finding{Path: p.Path, StartLine: p.Start, EndLine: p.End, Severity: p.Severity, Category: p.Category, Title: p.Title,
+		Fingerprint: p.Fingerprint, Preexisting: p.Preexisting, carried: &p}
 }
 
 // FindingRef names a finding in the JSON result.
@@ -56,11 +64,15 @@ type PreviousFindings struct {
 	Fixed int `json:"fixed"`
 	// Dismissed: not reported again, code unchanged, thread resolved.
 	Dismissed int `json:"dismissed"`
+	// Answered: dropped, because a reply showed the finding was wrong (see
+	// Result.Replies).
+	Answered int `json:"answered,omitempty"`
 	// StillOpen: reported again, or code unchanged and thread open.
 	StillOpen     int          `json:"still_open"`
 	FixedList     []FindingRef `json:"fixed_findings,omitempty"`
 	DismissedList []FindingRef `json:"dismissed_findings,omitempty"`
 	fixedBy       map[string]int
+	answeredBy    map[string]int
 	dismissedBy   map[string]int
 	carriedBy     map[string]int
 }
@@ -237,13 +249,18 @@ func (e *Engine) reconcile(res *Result, in Input) {
 	if in.PrevFindings == nil {
 		return
 	}
-	pf := &PreviousFindings{fixedBy: map[string]int{}, dismissedBy: map[string]int{}, carriedBy: map[string]int{}}
+	pf := &PreviousFindings{fixedBy: map[string]int{}, answeredBy: map[string]int{}, dismissedBy: map[string]int{}, carriedBy: map[string]int{}}
 	now := res.allFindings()
 	for _, p := range in.PrevFindings {
 		k := dimensionOf(p.Category)
 		switch {
 		case reportedAgain(p, now):
 			pf.StillOpen++
+		case p.answered:
+			pf.Answered++
+			if !p.Preexisting {
+				pf.answeredBy[k]++
+			}
 		case p.Changed:
 			pf.Fixed++
 			if !p.Preexisting {
@@ -251,8 +268,7 @@ func (e *Engine) reconcile(res *Result, in Input) {
 			}
 			pf.FixedList = append(pf.FixedList, ref(p))
 		default:
-			res.Carried = append(res.Carried, Finding{Path: p.Path, StartLine: p.Start, EndLine: p.End, Severity: p.Severity,
-				Category: p.Category, Title: p.Title, Fingerprint: p.Fingerprint, Preexisting: p.Preexisting, carried: &p})
+			res.Carried = append(res.Carried, carriedFinding(p))
 			if !p.Preexisting {
 				pf.carriedBy[k]++
 			}
@@ -274,6 +290,14 @@ func (e *Engine) reconcile(res *Result, in Input) {
 // that looked at no code: the next one must still know them.
 func (e *Engine) keepOpen(res *Result, in Input) {
 	e.reconcile(res, in)
+	if pf := res.Previous; pf != nil && pf.Answered > 0 && in.PrevScores != nil {
+		// No model scores such a review: keep the last scores, raised to
+		// what the findings left open support.
+		sc := *in.PrevScores
+		res.Scores = &sc
+		e.anchor(res, in, nil)
+		res.ScoreBasis = scoreBasis(res, nil)
+	}
 	res.open = res.openState(in.Files)
 }
 

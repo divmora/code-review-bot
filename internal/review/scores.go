@@ -258,8 +258,8 @@ func anchorScores(prev, proposed Scores, fs []Finding, prevOpen map[string]int, 
 		if len(reason) > 200 {
 			reason = reason[:200]
 		}
-		if pf != nil && to > from && pf.fixedBy[k] > 0 {
-			reason = "" // say what was fixed, not the model's words
+		if pf != nil && to > from && pf.fixedBy[k]+pf.answeredBy[k] > 0 {
+			reason = "" // say what was fixed or dropped, not the model's words
 		}
 		if reason == "" {
 			switch {
@@ -267,6 +267,8 @@ func anchorScores(prev, proposed Scores, fs []Finding, prevOpen map[string]int, 
 				reason = fmt.Sprintf("%d open finding(s)", open[k])
 			case pf != nil && pf.fixedBy[k] > 0:
 				reason = fmt.Sprintf("%d finding(s) fixed", pf.fixedBy[k])
+			case pf != nil && pf.answeredBy[k] > 0:
+				reason = fmt.Sprintf("%d finding(s) dropped after a reply", pf.answeredBy[k])
 			case open[k] == 0:
 				reason = "no open findings"
 			default:

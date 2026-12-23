@@ -251,9 +251,13 @@ func (g *GitLabClient) BotState(ctx context.Context, pr *PR) (*BotState, error) 
 			return err
 		}
 		for _, d := range page {
-			for _, n := range d.Notes {
+			thread := -1 // the bot comment this discussion starts with
+			for k, n := range d.Notes {
 				own := strconv.FormatInt(n.Author.ID, 10) == self
 				if n.System || !own && !g.signed(pr.Ref, n.Body) {
+					if !n.System && thread >= 0 {
+						st.Comments[thread].addReply(n.Body)
+					}
 					continue // only the bot's own notes, or signed ones (issue #21)
 				}
 				if isSummary(n.Body) {
@@ -264,6 +268,9 @@ func (g *GitLabClient) BotState(ctx context.Context, pr *PR) (*BotState, error) 
 					if pc, ok := parsePosted(n.Position.NewPath, cmp.Or(n.Position.NewLine, n.Position.OldLine), n.Body); ok {
 						pc.Resolved = n.Resolved
 						st.Comments = append(st.Comments, pc)
+						if k == 0 {
+							thread = len(st.Comments) - 1
+						}
 					}
 				}
 			}

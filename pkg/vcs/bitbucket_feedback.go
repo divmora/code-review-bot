@@ -17,9 +17,6 @@ func (b *BitbucketClient) Feedback(ctx context.Context, pr *PR) ([]Feedback, err
 	}
 	type comment struct {
 		bbComment
-		Parent *struct {
-			ID int64 `json:"id"`
-		} `json:"parent"`
 		Resolution *json.RawMessage `json:"resolution"`
 		Links      struct {
 			HTML struct {

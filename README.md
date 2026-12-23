@@ -233,14 +233,20 @@ Colours follow the score: green 80+, orange 50–79, red below 50.
 - a score rises only when its dimension has fewer open findings than before (or none), or the model explains why and nothing in that dimension was dismissed or left unchecked;
 - the caps and floors from the findings below still win.
 
-**Only fixed findings raise a score.** Each summary also keeps the open findings and a hash of the code each one points at. The next review sorts every earlier finding it doesn't report again:
+**Only fixed findings, and ones a reply shows to be wrong, raise a score.** Each summary also keeps the open findings and a hash of the code each one points at. The next review sorts every earlier finding it doesn't report again:
 - **fixed**: the code at it changed or its file is gone;
 - **dismissed**: the code is unchanged and its thread was resolved. Resolving a thread without changing the code doesn't clear the finding;
 - **still open**: it was reported again, or its code is unchanged and its thread is open. An incremental review doesn't look at files the push didn't touch.
 
 Dismissed and still-open findings keep counting towards the scores and their caps, though they aren't posted again. The summary says `Earlier findings: 2 fixed, 1 dismissed, 0 still open.` and lists the dismissed ones. A score that rises gives the count, for example `Security 55 → 95 (1 finding(s) fixed)`. The JSON result has `previous_findings` with `fixed`, `dismissed` and `still_open`, and the fixed and dismissed findings. Resolved threads are known on GitLab only; on GitHub and Bitbucket an unfixed finding counts as still open. Moved or re-indented code still counts as unchanged. Deleting the copy a finding was on counts as a fix, even when the same code is left elsewhere in the file. Summaries written before this version have no findings kept, so their next review works as before.
 
-Reviewing the same commit again gives the same scores. The summary shows what moved and why, for example `Since the last review: Quality 82 → 76 (new major finding in auth.go)`. `--full` scores from scratch, and so does `review.anchor_scores: false`. Summaries written before this version are anchored to the scores table they show.
+**Replies are checked against the code.** When people answered a comment whose finding is still open, the next review asks the verifier's model (one extra call per file with such a finding, at most 10 findings) whether the code shows the reply is right. It sees the finding, the replies, the file, and where the repository has the names they use (this needs a checkout, see [Cross-file context](#cross-file-context)).
+- **Right:** the finding is dropped. It no longer counts towards the scores or blocks an approval.
+- **Wrong, no reason given** ("resolved", "will fix later"), **or not confirmed by the code:** the finding stays as it was. A reply alone is never enough.
+
+A reply never clears a `major` or `critical` security finding, and `review.verify_can_drop: minor` keeps every major finding. The summary says what happened to each reply and why, and the JSON result has `reply_checks` and `previous_findings.answered`. A reply doesn't start a review: push, or ask for one with `@bot review` or the CLI. A scheduled or pipeline run (`--auto`) still skips a commit it has reviewed. With `review.verify: false`, replies aren't checked.
+
+Reviewing the same commit again gives the same scores, unless a reply cleared a finding. The summary shows what moved and why, for example `Since the last review: Quality 82 → 76 (new major finding in auth.go)`. `--full` scores from scratch, and so does `review.anchor_scores: false`. Summaries written before this version are anchored to the scores table they show.
 
 ### Verification pass
 
