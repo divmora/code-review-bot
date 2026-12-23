@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.21.0](https://github.com/divmora/code-review-bot/compare/v0.20.0...v0.21.0) (2026-12-23)
+
+
+### Features
+
+* **review:** check replies to earlier findings against the code ([#121](https://github.com/divmora/code-review-bot/issues/121)) ([a3ebd26](https://github.com/divmora/code-review-bot/commit/a3ebd269fac22b13377898a9223cc34b01399b08))
+
+
+### Bug Fixes
+
+* **review:** count a deleted duplicate as fixed ([#119](https://github.com/divmora/code-review-bot/issues/119)) ([c6ca80c](https://github.com/divmora/code-review-bot/commit/c6ca80c18a4032cd9ff7b64a26b377bcb973f12c))
+
 ## [0.20.0](https://github.com/divmora/code-review-bot/compare/v0.19.0...v0.20.0) (2026-12-23)
 
 
