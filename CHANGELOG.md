@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.23.0](https://github.com/divmora/code-review-bot/compare/v0.22.0...v0.23.0) (2026-12-24)
+
+
+### Features
+
+* **review:** drop findings that rest on code that doesn't exist ([#125](https://github.com/divmora/code-review-bot/issues/125)) ([65aebbf](https://github.com/divmora/code-review-bot/commit/65aebbf01260a80b9b6434b49e22ea75309862c9))
+* **review:** look up what still uses removed definitions ([#127](https://github.com/divmora/code-review-bot/issues/127)) ([8c83988](https://github.com/divmora/code-review-bot/commit/8c83988a9a375f24497954561cd597128a6085f0))
+
 ## [0.22.0](https://github.com/divmora/code-review-bot/compare/v0.21.0...v0.22.0) (2026-12-24)
 
 
