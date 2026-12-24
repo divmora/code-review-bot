@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.22.0](https://github.com/divmora/code-review-bot/compare/v0.21.0...v0.22.0) (2026-12-24)
+
+
+### Features
+
+* **review:** drop findings about files that nothing uses ([#122](https://github.com/divmora/code-review-bot/issues/122)) ([de8e783](https://github.com/divmora/code-review-bot/commit/de8e783886972e8f68b72f97b5990bba0fbf0dce))
+
+
+### Bug Fixes
+
+* **review:** don't call Go, Java or Ruby files unused because nothing names them ([#124](https://github.com/divmora/code-review-bot/issues/124)) ([3f50211](https://github.com/divmora/code-review-bot/commit/3f50211865ffb0abc5c1d64b40b9b113c157e859))
+
 ## [0.21.0](https://github.com/divmora/code-review-bot/compare/v0.20.0...v0.21.0) (2026-12-23)
 
 
