@@ -56,6 +56,11 @@ check it for a guard before you confirm. When it rejects this state, the harm ca
 doesn't, "confirmed": name its path and line in the reason. When the harm depends on such a reader and none is shown,
 verdict "question". This doesn't apply to harm that the code shown already proves.
 
+A finding can depend on what a constant, an enum case or a constant list holds ("this role is locked out", "the report
+shows a wrong value for type 7"). Read its definition in the files shown and in <constants> before you confirm. When the
+definition contradicts the finding (both names are the same role, the list doesn't have that value), "false_positive".
+When the finding depends on it and the definition isn't shown, "question".
+
 preexisting: answer it for every finding. Some come with an <earlier_code> block: lines this pull request removes, here or
 in another file, that the finding's lines replace. True when those lines had the same problem with the same effect, so
 that the change only touched it in passing (moved, renamed, reformatted, or edited another part of the lines). This says
@@ -396,6 +401,7 @@ func (e *Engine) verifyPerStep(ctx context.Context, res *Result, in Input, byPat
 	extra += fileUseBlock(ctx, in, cands)
 	extra += unknownNamesBlock(ctx, in, cands)
 	extra += xf.goneBlock(cands)
+	extra += constantBlock(ctx, in, cands, all, contents)
 	extra += stateBlock(ctx, in, cands, all, contents, max(8000, (budget-b.Len()-len(extra))/4))
 	// Related code from other files can confirm a finding (a caller left
 	// behind) or disprove it (the callee already handles the case).

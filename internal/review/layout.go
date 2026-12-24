@@ -172,6 +172,7 @@ func (e *Engine) verifyShared(ctx context.Context, res *Result, in Input, byPath
 			t.WriteString(fileUseBlock(ctx, in, cands))
 			t.WriteString(unknownNamesBlock(ctx, in, cands))
 			t.WriteString(xf.goneBlock(cands))
+			t.WriteString(constantBlock(ctx, in, cands, all, contents))
 			t.WriteString(stateBlock(ctx, in, cands, all, contents, max(8000, e.Limits.BatchTokens*4/8)))
 			t.WriteString("\n<candidate_findings>\n")
 			for k, f := range cands {
