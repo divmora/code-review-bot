@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.24.0](https://github.com/divmora/code-review-bot/compare/v0.23.0...v0.24.0) (2026-12-24)
+
+
+### Features
+
+* **review:** check who reads the state a "goes wrong later" finding rests on ([#131](https://github.com/divmora/code-review-bot/issues/131)) ([cae30e4](https://github.com/divmora/code-review-bot/commit/cae30e4241b7034638e8883129abffeae735120c)), refs [#130](https://github.com/divmora/code-review-bot/issues/130)
+* **review:** look up the definitions of constants ([#133](https://github.com/divmora/code-review-bot/issues/133)) ([ed660e2](https://github.com/divmora/code-review-bot/commit/ed660e2f9af29f7e8bd2839876005196b8c84d02))
+
 ## [0.23.0](https://github.com/divmora/code-review-bot/compare/v0.22.0...v0.23.0) (2026-12-24)
 
 
