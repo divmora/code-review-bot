@@ -2,7 +2,6 @@ package review
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -236,7 +235,8 @@ func (e *Engine) verify(ctx context.Context, res *Result, in Input, byPath map[s
 	}
 	verifier := e.LLM
 	if e.VerifyLLM != nil {
-		verifier = e.VerifyLLM
+		// The review model answers what the verifier refuses.
+		verifier = llm.WithRefusalFallback(e.VerifyLLM, e.LLM)
 	}
 	ask := func(candidates []int) (out verifyOutput, usage llm.Usage, partial string, err error) {
 		if sh != nil {
@@ -246,12 +246,12 @@ func (e *Engine) verify(ctx context.Context, res *Result, in Input, byPath map[s
 		return out, usage, "", err
 	}
 	out, usage, partial, err := ask(candidates)
+	res.Usage = res.Usage.Add(usage)
 	if err != nil {
 		res.Verification = &Verification{Model: verifier.Name(), Error: err.Error()}
 		res.Errors = append(res.Errors, "verification: "+err.Error())
 		return findings
 	}
-	res.Usage = res.Usage.Add(usage)
 	v := &Verification{Ran: true, Model: verifier.Name(), Error: partial}
 	// A model sometimes answers for only some of the findings. Ask once more
 	// for the rest; a batch whose call failed has had its retries.
@@ -432,17 +432,15 @@ func (e *Engine) verifyPerStep(ctx context.Context, res *Result, in Input, byPat
 	if g := rootGuidelines(in.Guidelines); g != "" {
 		system += "\n\nRepository guidelines (from the target branch):\n" + g
 	}
-	resp, err := complete(ctx, verifier, "verification", llm.Request{
+	var out verifyOutput
+	resp, err := completeJSON(ctx, verifier, "verification", llm.Request{
 		System:   system,
 		Messages: []llm.Message{{Role: llm.User, Content: b.String()}},
 		Schema:   verifySchema,
-	})
-	if err != nil {
-		return verifyOutput{}, llm.Usage{}, err
+	}, &out)
+	var usage llm.Usage
+	if resp != nil {
+		usage = resp.Usage
 	}
-	var out verifyOutput
-	if err := json.Unmarshal(resp.JSON, &out); err != nil {
-		return verifyOutput{}, llm.Usage{}, err
-	}
-	return out, resp.Usage, nil
+	return out, usage, err
 }

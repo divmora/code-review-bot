@@ -2,7 +2,6 @@ package review
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"regexp"
@@ -202,7 +201,7 @@ func (e *Engine) checkReplies(ctx context.Context, res *Result, in *Input) {
 	}
 	model := e.LLM
 	if e.VerifyLLM != nil {
-		model = e.VerifyLLM
+		model = llm.WithRefusalFallback(e.VerifyLLM, e.LLM)
 	}
 	in.PrevFindings = slices.Clone(in.PrevFindings)
 	reader := &replyReader{in: *in, budget: e.Limits.BatchTokens * 4}
@@ -252,15 +251,14 @@ func (e *Engine) checkReplies(ctx context.Context, res *Result, in *Input) {
 // order; one without a usable answer is empty.
 func (e *Engine) askReplies(ctx context.Context, res *Result, model llm.Client, reader *replyReader, list []answered) []replyAnswer {
 	answers := make([]replyAnswer, len(list))
-	resp, err := complete(ctx, model, "reply check", llm.Request{
+	var out replyOutput
+	resp, err := completeJSON(ctx, model, "reply check", llm.Request{
 		System:   replySystem,
 		Messages: []llm.Message{{Role: llm.User, Content: reader.prompt(ctx, res, list)}},
 		Schema:   replySchema,
-	})
-	var out replyOutput
-	if err == nil {
+	}, &out)
+	if resp != nil {
 		res.Usage = res.Usage.Add(resp.Usage)
-		err = json.Unmarshal(resp.JSON, &out)
 	}
 	if err != nil {
 		e.logger().Warn("could not check the replies", "path", list[0].f.Path, "error", err)

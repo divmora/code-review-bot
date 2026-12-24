@@ -53,6 +53,9 @@ func (c *Config) Check() error {
 		if err := llm.CheckReasoningEffort(m.ReasoningEffort); err != nil {
 			errs = append(errs, fmt.Errorf("model profile %q: %w", n, err))
 		}
+		if err := llm.CheckServiceTier(m.ServiceTier); err != nil {
+			errs = append(errs, fmt.Errorf("model profile %q: %w", n, err))
+		}
 	}
 	checkRef := func(what, ref string) {
 		m, err := c.ResolveModel(ref)

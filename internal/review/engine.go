@@ -7,7 +7,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -435,9 +434,12 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 	// With the shared layout every step starts with the same system prompt
 	// and its batch's PR and diff text (the prefix), so a model that caches
 	// prompts reads them back instead of writing them again (issue #86).
+	// Not for a model that gets its JSON schema apart from the prompt: a
+	// step with another schema can't read that cache, and the provider holds
+	// the answers to the schema only when it gets it (issue #134).
 	var sh *sharedLayout
 	layout := e.Limits.PromptLayout
-	if layout == "shared" || ((layout == "" || layout == "auto") && llm.CachesPrompts(e.LLM)) {
+	if layout == "shared" || ((layout == "" || layout == "auto") && llm.CachesPrompts(e.LLM) && !llm.SchemaOutsidePrompt(e.LLM)) {
 		system = buildSharedSystem(in.Repo, in.Guidelines)
 		sh = &sharedLayout{system: system, batches: batches}
 		for _, b := range batches {
@@ -1351,15 +1353,18 @@ func (e *Engine) walkthrough(ctx context.Context, res *Result, in Input, files [
 	// Always the per-step layout: the walkthrough's own prompt (summaries
 	// and findings, no diff) is smaller than what reading a batch's prefix
 	// back from the cache would cost (issue #86).
-	resp, err := complete(ctx, e.LLM, "walkthrough", llm.Request{
+	var out summaryOutput
+	var dropped []string
+	resp, err := completeWith(ctx, e.LLM, "walkthrough", llm.Request{
 		System:   system,
 		Messages: []llm.Message{{Role: llm.User, Content: b.String()}},
 		Schema:   summarySchema,
+	}, func(raw []byte) (err error) {
+		out, dropped, err = decodeSummary(raw)
+		return err
 	})
-	var out summaryOutput
-	var dropped []string
-	if err == nil {
-		out, dropped, err = decodeSummary(resp.JSON)
+	if resp != nil {
+		res.Usage = res.Usage.Add(resp.Usage)
 	}
 	if err != nil {
 		if !errors.Is(err, context.Canceled) {
@@ -1377,7 +1382,6 @@ func (e *Engine) walkthrough(ctx context.Context, res *Result, in Input, files [
 		}
 		log.Warn("walkthrough: ignored fields the model got wrong", "fields", dropped)
 	}
-	res.Usage = res.Usage.Add(resp.Usage)
 	res.Summary = strings.TrimSpace(out.Summary)
 	res.Cohorts = fixCohorts(out.Cohorts, paths, res.FileSummaries)
 	res.Effort = max(1, min(5, int(out.Effort)))
@@ -1567,7 +1571,12 @@ func (e *Engine) reviewUnits(ctx context.Context, system, prHeader string, xf *c
 	if sh != nil {
 		req = sh.request(prefix, reviewSystem+"\n"+instruction, reviewSchema)
 	}
-	resp, err := complete(ctx, e.LLM, "review "+label, req)
+	var out reviewOutput
+	resp, err := completeJSON(ctx, e.LLM, "review "+label, req, &out)
+	var usage llm.Usage
+	if resp != nil {
+		usage = resp.Usage
+	}
 	if errors.Is(err, llm.ErrTruncated) && len(b) > 1 && ctx.Err() == nil {
 		mid := len(b) / 2
 		callLogFrom(ctx).note(fmt.Sprintf("review %s: split into %s.1 (%d unit(s)) and %s.2 (%d unit(s)) and reviewed again", label, label, mid, label, len(b)-mid))
@@ -1575,18 +1584,14 @@ func (e *Engine) reviewUnits(ctx context.Context, system, prHeader string, xf *c
 		r2 := e.reviewUnits(ctx, system, prHeader, xf, sh, b[mid:], pass, label+".2")
 		return batchResult{
 			outs:  append(r1.outs, r2.outs...),
-			usage: r1.usage.Add(r2.usage),
+			usage: usage.Add(r1.usage).Add(r2.usage),
 			fails: append(r1.fails, r2.fails...),
 		}
 	}
 	if err != nil {
-		return batchResult{fails: []batchFail{{label: label, units: b, err: err}}}
+		return batchResult{usage: usage, fails: []batchFail{{label: label, units: b, err: err}}}
 	}
-	var out reviewOutput
-	if err := json.Unmarshal(resp.JSON, &out); err != nil {
-		return batchResult{usage: resp.Usage, fails: []batchFail{{label: label, units: b, err: fmt.Errorf("decode review JSON: %w", err)}}}
-	}
-	return batchResult{outs: []*reviewOutput{&out}, usage: resp.Usage}
+	return batchResult{outs: []*reviewOutput{&out}, usage: usage}
 }
 
 func unitPaths(us []unit) []string {

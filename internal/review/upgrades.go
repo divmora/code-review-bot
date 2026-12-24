@@ -2,7 +2,6 @@ package review
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"path"
 	"regexp"
@@ -318,15 +317,14 @@ func (e *Engine) checkUpgrades(ctx context.Context, in Input, res *Result, files
 		fmt.Fprintf(&b, "- %s: from %s to %s (in %s)\n", u.Library, u.From, u.To, path.Base(u.Path))
 	}
 	b.WriteString("</upgrades>\n\nList the removed functions of each library.")
-	resp, err := complete(ctx, e.LLM, "library upgrades", llm.Request{
+	var out upgradeOutput
+	resp, err := completeJSON(ctx, e.LLM, "library upgrades", llm.Request{
 		System:   upgradeSystem,
 		Messages: []llm.Message{{Role: llm.User, Content: b.String()}},
 		Schema:   upgradeSchema,
-	})
-	var out upgradeOutput
-	if err == nil {
+	}, &out)
+	if resp != nil {
 		res.Usage = res.Usage.Add(resp.Usage)
-		err = json.Unmarshal(resp.JSON, &out)
 	}
 	if err != nil {
 		fail(ups, "not checked: "+truncate(escapeInline(err.Error()), 200))

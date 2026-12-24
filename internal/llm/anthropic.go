@@ -131,6 +131,9 @@ func (c *anthropicClient) Complete(ctx context.Context, req Request) (*Response,
 	if err := truncated(c.Name(), req, c.cfg.MaxTokens, out.StopReason, out.Usage.OutputTokens); err != nil {
 		return nil, err
 	}
+	if err := refused(c.Name(), out.StopReason); err != nil {
+		return nil, err
+	}
 	var text strings.Builder
 	for _, b := range out.Content {
 		switch b.Type {

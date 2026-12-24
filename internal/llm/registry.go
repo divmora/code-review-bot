@@ -64,10 +64,18 @@ type ModelConfig struct {
 	// ReasoningEffort asks a reasoning model to think less or more: none,
 	// low, medium, high, xhigh or max. Empty leaves the provider default
 	// (Kimi K3/K3.1 on Bedrock default to max). Bedrock sends it as
-	// additionalModelRequestFields.reasoning_effort, OpenAI-compatible
-	// providers as reasoning_effort; Anthropic and Gemini ignore it.
-	// Bedrock does not reject unknown values, so they are checked here.
+	// output_config.effort to Claude (which has no "none": it gets low)
+	// and as additionalModelRequestFields.reasoning_effort to the rest,
+	// OpenAI-compatible providers as reasoning_effort; Anthropic and Gemini
+	// ignore it. Bedrock does not reject unknown values, so they are
+	// checked here.
 	ReasoningEffort string `yaml:"reasoning_effort,omitempty" json:"reasoning_effort,omitempty"`
+
+	// ServiceTier is the Bedrock service tier: default, priority, flex
+	// (cheaper and slower) or reserved. Empty sends none. A model that
+	// doesn't take the tier is called on the default one, with a warning.
+	// Other providers ignore it.
+	ServiceTier string `yaml:"service_tier,omitempty" json:"service_tier,omitempty"`
 
 	// RequestFields are extra provider-specific request fields, merged into
 	// Bedrock's additionalModelRequestFields or the top level of an
@@ -83,6 +91,16 @@ func CheckReasoningEffort(s string) error {
 		return nil
 	}
 	return fmt.Errorf("reasoning_effort %q: want one of %s", s, strings.Join(reasoningEfforts, ", "))
+}
+
+var serviceTiers = []string{"default", "priority", "flex", "reserved"}
+
+// CheckServiceTier reports an unknown service_tier value.
+func CheckServiceTier(s string) error {
+	if s == "" || slices.Contains(serviceTiers, s) {
+		return nil
+	}
+	return fmt.Errorf("service_tier %q: want one of %s", s, strings.Join(serviceTiers, ", "))
 }
 
 // extraFields returns RequestFields plus reasoning_effort (which
@@ -195,6 +213,9 @@ func New(cfg ModelConfig, logger *slog.Logger) (Client, error) {
 	}
 	cfg.PromptCache = pc
 	if err := CheckReasoningEffort(cfg.ReasoningEffort); err != nil {
+		return nil, fmt.Errorf("provider %s: %w", cfg.Provider, err)
+	}
+	if err := CheckServiceTier(cfg.ServiceTier); err != nil {
 		return nil, fmt.Errorf("provider %s: %w", cfg.Provider, err)
 	}
 	c, err := f(cfg, logger)

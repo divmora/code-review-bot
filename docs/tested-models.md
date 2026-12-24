@@ -16,7 +16,8 @@ diffs with known bugs and clean diffs, and reports per model:
   (review batches that errored).
 
 For Bedrock, the structured-output column shows whether **forced tool use** works for the model
-family: the client starts with a forced tool call and, if the model rejects it, falls back to
+family (Claude starts with Bedrock's own JSON schema output, `json_schema`, instead): the client
+starts with a forced tool call and, if the model rejects it, falls back to
 the schema in the prompt for the rest of the run. `forced_tool` means it worked; `prompt` means
 the model rejected it.
 

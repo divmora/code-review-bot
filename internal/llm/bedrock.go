@@ -18,7 +18,7 @@ import (
 )
 
 func init() {
-	Register("bedrock", func(cfg ModelConfig, _ *slog.Logger) (Client, error) { return newBedrock(cfg) })
+	Register("bedrock", func(cfg ModelConfig, l *slog.Logger) (Client, error) { return newBedrock(cfg, l) })
 }
 
 // bedrockClient uses the Bedrock Converse API, which gives one request shape
@@ -26,9 +26,11 @@ func init() {
 // Mistral, DeepSeek, Qwen, Moonshot, Z.AI, ...). Model may be a model ID, an
 // inference profile ID (e.g. "us.<model-id>") or an ARN.
 //
-// Structured output uses a forced tool call. Models that reject forced tool
-// use or system prompts are detected on the first call, remembered, and
-// retried with the schema (and system prompt) in the messages instead.
+// Structured output uses Bedrock's JSON schema output for Claude and a
+// forced tool call for the other models. A model that rejects one gets the
+// next: JSON schema output, forced tool call, schema in the prompt. Models
+// that reject system prompts get them in the messages. What a model rejects
+// is detected on the first call and remembered.
 //
 // Prompt caching: with prompt_cache "system" (or "auto" on a model that
 // takes cache points, see bedrockCachesExplicitly) a cache point follows
@@ -41,13 +43,17 @@ func init() {
 type bedrockClient struct {
 	cfg ModelConfig
 	rt  *bedrockruntime.Client
+	log *slog.Logger
 
+	noJSONSchema atomic.Bool
 	noForcedTool atomic.Bool
 	noSystem     atomic.Bool
 	noCachePoint atomic.Bool
+	noTier       atomic.Bool
+	effortMode   atomic.Int32 // effortTyped, effortFields or effortOff
 }
 
-func newBedrock(cfg ModelConfig) (*bedrockClient, error) {
+func newBedrock(cfg ModelConfig, logger *slog.Logger) (*bedrockClient, error) {
 	opts := []func(*awsconfig.LoadOptions) error{}
 	if cfg.Region != "" {
 		opts = append(opts, awsconfig.WithRegion(cfg.Region))
@@ -69,25 +75,43 @@ func newBedrock(cfg ModelConfig) (*bedrockClient, error) {
 			o.BaseEndpoint = aws.String(cfg.BaseURL)
 		}
 	})
-	return &bedrockClient{cfg: cfg, rt: rt}, nil
+	return &bedrockClient{cfg: cfg, rt: rt, log: logger}, nil
 }
 
 func (c *bedrockClient) Name() string { return "bedrock:" + c.cfg.Model }
 
-// StructuredMode implements StructuredReporter: forced_tool until the
-// model rejects forced tool use, then prompt.
+// How a JSON answer is asked for (StructuredReporter).
+const (
+	modeJSONSchema = "json_schema"
+	modeForcedTool = "forced_tool"
+	modePrompt     = "prompt"
+)
+
+// StructuredMode implements StructuredReporter: json_schema for Claude and
+// forced_tool for the rest, until the model rejects it.
 func (c *bedrockClient) StructuredMode() string {
-	if c.noForcedTool.Load() {
-		return "prompt"
+	switch {
+	case isClaude(c.cfg.Model) && !c.noJSONSchema.Load():
+		return modeJSONSchema
+	case !c.noForcedTool.Load():
+		return modeForcedTool
 	}
-	return "forced_tool"
+	return modePrompt
 }
 
+// SchemaOutsidePrompt implements SchemaReporter.
+func (c *bedrockClient) SchemaOutsidePrompt() bool { return c.StructuredMode() == modeJSONSchema }
+
 func (c *bedrockClient) Complete(ctx context.Context, req Request) (*Response, error) {
-	for attempt := 0; attempt < 4; attempt++ {
-		forced := req.nativeSchema() && !c.noForcedTool.Load()
-		cache := c.cachePoints()
-		resp, err := c.converse(ctx, req, forced, c.noSystem.Load(), cache)
+	// Every rejection turns one thing off, so this ends.
+	for attempt := 0; attempt < 8; attempt++ {
+		mode := ""
+		if req.nativeSchema() {
+			mode = c.StructuredMode()
+		}
+		cache, tier := c.cachePoints(), c.serviceTier()
+		effort := c.effortMode.Load()
+		resp, err := c.converse(ctx, req, mode, tier, c.noSystem.Load(), cache)
 		if err == nil {
 			return resp, nil
 		}
@@ -99,7 +123,19 @@ func (c *bedrockClient) Complete(ctx context.Context, req Request) (*Response, e
 		switch {
 		case msg == "":
 			return nil, err
-		case forced && (strings.Contains(msg, "tool") || strings.Contains(msg, "toolchoice")):
+		case mode == modeJSONSchema && schemaUnmet(msg):
+			return nil, fmt.Errorf("%w: %w", ErrNoJSON, err)
+		case tier != "" && tierRejected(msg):
+			c.noTier.Store(true)
+			c.log.Warn("bedrock: the model does not take this service_tier; using the default tier", "model", c.cfg.Model, "service_tier", tier, "error", err)
+		case isClaude(c.cfg.Model) && c.cfg.claudeEffort() != "" && effort < effortOff && strings.Contains(msg, "effort"):
+			if c.effortMode.CompareAndSwap(effort, effort+1) && effort+1 == effortOff {
+				c.log.Warn("bedrock: the model does not take reasoning_effort; using its default", "model", c.cfg.Model, "error", err)
+			}
+		case mode == modeJSONSchema && formatRejected(msg):
+			c.noJSONSchema.Store(true)
+			c.log.Warn("bedrock: the model does not take a JSON schema for its answer; using a forced tool call", "model", c.cfg.Model, "error", err)
+		case mode == modeForcedTool && (strings.Contains(msg, "tool") || strings.Contains(msg, "toolchoice")):
 			c.noForcedTool.Store(true)
 		case !c.noSystem.Load() && req.System != "" && strings.Contains(msg, "system"):
 			c.noSystem.Store(true)
@@ -108,6 +144,14 @@ func (c *bedrockClient) Complete(ctx context.Context, req Request) (*Response, e
 		}
 	}
 	return nil, fmt.Errorf("%s: model rejected every request shape", c.Name())
+}
+
+// serviceTier is the tier to ask for, or "" for the account's default.
+func (c *bedrockClient) serviceTier() string {
+	if c.noTier.Load() {
+		return ""
+	}
+	return c.cfg.ServiceTier
 }
 
 // cachePoints reports whether requests carry a cache point after the
@@ -130,7 +174,7 @@ func (c *bedrockClient) cachePoints() bool {
 // profile prefix ("us.", "in.", "global.") or be an ARN.
 func bedrockCachesExplicitly(model string) bool {
 	m := strings.ToLower(model)
-	return strings.Contains(m, "amazon.nova") || strings.Contains(m, "anthropic.claude")
+	return strings.Contains(m, "amazon.nova") || isClaude(m)
 }
 
 // bedrockCachesAutomatically reports whether a Bedrock model caches the
@@ -150,9 +194,9 @@ func cachePointBlock() types.CachePointBlock {
 	return types.CachePointBlock{Type: types.CachePointTypeDefault}
 }
 
-func (c *bedrockClient) converse(ctx context.Context, req Request, forced, systemInUser, cache bool) (*Response, error) {
+func (c *bedrockClient) converse(ctx context.Context, req Request, mode, tier string, systemInUser, cache bool) (*Response, error) {
 	system := req.System
-	if req.nativeSchema() && !forced {
+	if mode == modePrompt {
 		system += schemaInstruction(req.Schema)
 	}
 	// One cache point: after the shared prefix when there is one (it covers
@@ -205,10 +249,27 @@ func (c *bedrockClient) converse(ctx context.Context, req Request, forced, syste
 		inf.Temperature = aws.Float32(float32(*t))
 	}
 	in.InferenceConfig = inf
-	if extra := c.cfg.extraFields(); extra != nil {
+	extra, effort := c.bedrockFields()
+	if extra != nil {
 		in.AdditionalModelRequestFields = document.NewLazyDocument(extra)
 	}
-	if forced {
+	if effort != "" {
+		in.OutputConfig = &types.OutputConfig{Effort: aws.String(effort)}
+	}
+	if tier != "" {
+		in.ServiceTier = &types.ServiceTier{Type: types.ServiceTierType(tier)}
+	}
+	switch mode {
+	case modeJSONSchema:
+		format, err := jsonSchemaFormat(req.Schema)
+		if err != nil {
+			return nil, err
+		}
+		if in.OutputConfig == nil {
+			in.OutputConfig = &types.OutputConfig{}
+		}
+		in.OutputConfig.TextFormat = format
+	case modeForcedTool:
 		name := schemaName(req.Schema)
 		in.ToolConfig = &types.ToolConfiguration{
 			Tools: []types.Tool{&types.ToolMemberToolSpec{Value: types.ToolSpecification{
@@ -240,6 +301,9 @@ func (c *bedrockClient) converse(ctx context.Context, req Request, forced, syste
 		}
 	}
 	if err := truncated(c.Name(), req, c.cfg.MaxTokens, resp.StopReason, resp.Usage.OutputTokens); err != nil {
+		return nil, err
+	}
+	if err := refused(c.Name(), resp.StopReason); err != nil {
 		return nil, err
 	}
 	msg, ok := out.Output.(*types.ConverseOutputMemberMessage)

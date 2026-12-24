@@ -2,7 +2,6 @@ package review
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"path"
@@ -529,18 +528,19 @@ func findingTitles(fs []Finding) []string {
 // failure returns an error and no diagram; the caller keeps the rest of
 // the review.
 func (e *Engine) drawDiagram(ctx context.Context, pr *vcs.PR, files []diff.File, summaries map[string]string, findings []string, sha string) (*Diagram, llm.Usage, error) {
-	resp, err := complete(ctx, e.LLM, "diagram", llm.Request{
+	var out diagramOutput
+	resp, err := completeJSON(ctx, e.LLM, "diagram", llm.Request{
 		System:    diagramSystem,
 		Messages:  []llm.Message{{Role: llm.User, Content: diagramPrompt(pr, files, summaries, findings)}},
 		Schema:    diagramSchema,
 		MaxTokens: 2048,
-	})
+	}, &out)
 	if err != nil {
-		return nil, llm.Usage{}, err
-	}
-	var out diagramOutput
-	if err := json.Unmarshal(resp.JSON, &out); err != nil {
-		return nil, resp.Usage, fmt.Errorf("diagram: %w", err)
+		var usage llm.Usage
+		if resp != nil {
+			usage = resp.Usage
+		}
+		return nil, usage, err
 	}
 	changed := map[string]bool{}
 	for _, f := range files {
