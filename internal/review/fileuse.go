@@ -27,6 +27,13 @@ var folderLoaded = setOf("migrations", "migrate", "config", "conf", "commands", 
 	"listeners", "observers", "policies", "events", "middleware", "seeders", "seeds", "factories", "fixtures", "test", "tests", "__tests__", "spec",
 	"lang", "locales", "locale", "i18n", "translations", "plugins", "hooks", "bin", "scripts.d", ".github", "workflows")
 
+// loadedUnnamed are the types whose files are loaded without their names: by
+// package, folder or project (Go, C#, Swift, Terraform), found by annotation
+// (Java, Kotlin), or named another way (Ruby's autoload turns user_profile.rb
+// into UserProfile; C files are often built by pattern).
+var loadedUnnamed = setOf(".go", ".java", ".kt", ".kts", ".scala", ".groovy", ".clj", ".cs", ".fs", ".vb", ".razor", ".cshtml", ".swift", ".m", ".mm",
+	".c", ".cc", ".cpp", ".cxx", ".rb", ".rake", ".erb", ".haml", ".slim", ".ex", ".exs", ".heex", ".erl", ".tf", ".tfvars", ".yml", ".yaml")
+
 const fileUseNote = `<note>
 Files the candidate findings name that this pull request does not change, and which other lines of the repository name
 them, by file name or by the name without its extension. A finding whose problem lies in such a file (a stale copy, an
@@ -112,6 +119,9 @@ func fileUse(ctx context.Context, in Input, p string) string {
 		}
 	}
 	if len(uses) == 0 {
+		if ext := strings.ToLower(path.Ext(p)); loadedUnnamed[ext] {
+			return "not named elsewhere, which is normal for " + ext + " files: count it as used"
+		}
 		if slices.ContainsFunc(strings.Split(strings.ToLower(path.Dir(p)), "/"), func(d string) bool { return folderLoaded[d] }) {
 			return "not named elsewhere, which is normal for files in its folder: count it as used"
 		}
