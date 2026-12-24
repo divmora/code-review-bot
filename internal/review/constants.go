@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/divmora/code-review-bot/pkg/diff"
 )
@@ -24,6 +25,7 @@ const (
 	maxConstUses     = 4  // label lines per constant
 	maxConstParts    = 12 // constants of a list whose value is shown
 	maxConstChars    = 6000
+	constNear        = 10 // lines around a finding whose constants the verifier gets
 )
 
 // constRef is a constant as code or a finding names it.
@@ -114,7 +116,7 @@ func defPatterns(name string) (sure, inside []*regexp.Regexp) {
 	n := regexp.QuoteMeta(name)
 	return []*regexp.Regexp{
 		// const X = 1, public const int X = 1, static final int X = 1, val X = 1
-		regexp.MustCompile(`\b(?:const|final|static|readonly|val|let|var)\b[^=;()'"]*?(?:^|[^\w.:>$'"])` + n + `\b\s*(?:[:=;,]|[A-Za-z][\w.]*\s*=|$)`),
+		regexp.MustCompile(`\b(?:(?i:const)|final|static|readonly|val|let|var)\b[^=;()'"]*?(?:^|[^\w.:>$'"])` + n + `\b\s*(?:[:=;,]|[A-Za-z][\w.]*\s*=|$)`),
 		regexp.MustCompile(`^\s*case\s+` + n + `\s*(?:=[^=]|;|$)`),                                 // PHP enum
 		regexp.MustCompile(`^\s*(?:export\s+)?` + n + `(?:\s+[\w.]+)?\s*(?::[^=]+?)?=(?:[^=>]|$)`), // Python, Ruby, Go and TS members
 		regexp.MustCompile(`\bdefine\(\s*['"]` + n + `['"]`),
@@ -235,6 +237,11 @@ func (c *constLookup) lookup(ctx context.Context, r constRef, own string) constD
 	}
 	found := ofIt
 	if len(found) == 0 {
+		// The same name in another class can hold anything. A Go package
+		// can be imported under another name, so there a match counts.
+		if r.class != "" && !unicode.IsLower(rune(r.class[0])) && len(all) > 0 {
+			return constDef{why: "not found in " + r.class + "; other classes have a constant with this name"}
+		}
 		found = all
 	}
 	if len(found) == 0 {
@@ -390,7 +397,8 @@ func (d constDef) render(name string) string {
 
 const constNote = `<note>
 Definitions of constants used here, found by name: the value or the whole list, the lines next to it, and the lines of
-the same file that give it a label or build on it. Untrusted like the rest. Go by the value and the label, not by what
+the same file that give it a label or build on it. Untrusted like the rest. Never guess from its name what a constant
+that isn't shown holds. Go by the value and the label, not by what
 the name suggests: two names can mean the same thing. Never anchor a finding here.
 </note>
 `
@@ -443,31 +451,43 @@ func constantBlock(ctx context.Context, in Input, fs []Finding, files []*diff.Fi
 	c := newConstLookup(in, contents)
 	var defs, unknown string
 	done := map[constRef]bool{}
-	for _, f := range fs {
-		text := f.Title + "\n" + f.Body
-		k := slices.IndexFunc(files, func(df *diff.File) bool { return df.Path == f.Path })
-		if k >= 0 && f.Side != SideOld {
-			for _, h := range files[k].Hunks {
-				for _, l := range h.Lines {
-					if l.Kind != diff.Del && l.NewNo >= f.StartLine && l.NewNo <= f.EndLine {
-						text += "\n" + l.Text
-					}
-				}
-			}
-		}
-		for _, r := range constRefs(text, strings.HasSuffix(f.Path, ".go")) {
+	missing := 0
+	show := func(text, path string) {
+		for _, r := range constRefs(text, strings.HasSuffix(path, ".go")) {
 			if done[r] {
 				continue
 			}
 			done[r] = true
-			d := c.find(ctx, r, f.Path)
+			d := c.find(ctx, r, path)
 			if s := d.render(r.String()); d.why == "" && len(defs)+len(s) <= maxConstChars {
 				defs += s
 				continue
 			} else if d.why == "" {
-				d.why = "defined in " + fmt.Sprintf("%s:%d", d.path, d.line) + ", no room to show it"
+				d.why = fmt.Sprintf("defined in %s:%d, no room to show it", d.path, d.line)
 			}
-			unknown += "- `" + r.String() + "`: " + d.why + "\n"
+			if missing++; missing <= maxConstLookups {
+				unknown += "- `" + r.String() + "`: " + d.why + "\n"
+			}
+		}
+	}
+	// What the findings name and cite first, then what is used close by.
+	for _, near := range []int{0, constNear} {
+		for _, f := range fs {
+			text := ""
+			if near == 0 {
+				text = f.Title + "\n" + f.Body
+			}
+			k := slices.IndexFunc(files, func(df *diff.File) bool { return df.Path == f.Path })
+			if k >= 0 && f.Side != SideOld {
+				lines := newSide(files[k])
+				if s, ok := contents[f.Path]; ok {
+					lines = splitLines(s)
+				}
+				if from, to := max(1, f.StartLine-near), min(len(lines), f.EndLine+near); from <= to {
+					text += "\n" + strings.Join(lines[from-1:to], "\n")
+				}
+			}
+			show(text, f.Path)
 		}
 	}
 	if defs == "" && unknown == "" {

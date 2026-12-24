@@ -54,12 +54,12 @@ A finding can put its harm in other code or at a later time ("the next run skips
 watermark advances"). Find the code that reads the state in question, in the files shown and in <state_readers>, and
 check it for a guard before you confirm. When it rejects this state, the harm can't happen: "false_positive". When it
 doesn't, "confirmed": name its path and line in the reason. When the harm depends on such a reader and none is shown,
-verdict "question". This doesn't apply to harm that the code shown already proves.
+verdict "question": <state_readers> can be incomplete, so a reader missing there never disproves a finding. This doesn't apply to harm that the code shown already proves.
 
 A finding can depend on what a constant, an enum case or a constant list holds ("this role is locked out", "the report
 shows a wrong value for type 7"). Read its definition in the files shown and in <constants> before you confirm. When the
 definition contradicts the finding (both names are the same role, the list doesn't have that value), "false_positive".
-When the finding depends on it and the definition isn't shown, "question".
+When the finding depends on it and the definition isn't shown, "question"; don't guess it from the name.
 
 preexisting: answer it for every finding. Some come with an <earlier_code> block: lines this pull request removes, here or
 in another file, that the finding's lines replace. True when those lines had the same problem with the same effect, so

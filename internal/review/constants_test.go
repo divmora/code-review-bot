@@ -146,6 +146,7 @@ func TestConstDefinitionForms(t *testing.T) {
 		line int // 0: none
 	}{
 		{"class A {\n    public const int DONE = 1;\n}", 2},
+		{"class A {\n    CONST DONE = 1;\n}", 2},
 		{"enum Status: string {\n    case DONE = 'done';\n}", 2},
 		{"switch (x) {\n    case DONE:\n        break;\n}", 0},
 		{"enum Status {\n    NEW,\n    DONE,\n}", 3},
@@ -181,8 +182,22 @@ func TestConstDefinitionForms(t *testing.T) {
 	if d := newConstLookup(in, nil).find(context.Background(), constRef{"Task", "DONE"}, "x.php"); d.path != "a/Task.php" || d.line != 3 {
 		t.Errorf("%+v", d)
 	}
+	if d := newConstLookup(in, nil).find(context.Background(), constRef{"Order", "DONE"}, "x.php"); !strings.Contains(d.why, "not found in Order; other classes") {
+		t.Errorf("%+v", d)
+	}
 	if d := newConstLookup(in, nil).find(context.Background(), constRef{"", "DONE"}, "x.php"); !strings.Contains(d.why, "2 constants have this name") {
 		t.Errorf("%+v", d)
+	}
+}
+
+// A list used close to the cited line matters too, shown or not.
+func TestConstantsNearTheFinding(t *testing.T) {
+	code := "<?php\nif (in_array($t, Role::REPORT_TYPES)) {\n    $x = Vendor::LIMIT;\n    save($t);\n}\n"
+	f := fileOf(t, "a.php", diff.Added, added("a.php", code))
+	in := Input{Repo: defaults(), Files: []diff.File{f}, Search: MapSearch{"app/Role.php": []byte(roleClass)}}
+	got := constantBlock(context.Background(), in, []Finding{{Path: "a.php", StartLine: 4, EndLine: 4, Title: "T", Body: "Wrong type saved."}}, []*diff.File{&f}, nil)
+	if !strings.Contains(got, `<constant name="Role::REPORT_TYPES"`) || !strings.Contains(got, "- `Vendor::LIMIT`: no definition found") {
+		t.Error(got)
 	}
 }
 

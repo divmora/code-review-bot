@@ -159,6 +159,23 @@ func TestStateReadersInSQL(t *testing.T) {
 	}
 }
 
+// One large file doesn't take every place, and the reader that tests the
+// constant that was written comes first.
+func TestPickReaders(t *testing.T) {
+	var rs []stateReader
+	for i := range 9 {
+		rs = append(rs, stateReader{path: "big.php", line: i})
+	}
+	rs = append(rs, stateReader{path: "x.php", rank: 1, exact: true}, stateReader{path: "y.php", fit: 2})
+	got := ""
+	for _, r := range pickReaders(rs) {
+		got += r.path + " "
+	}
+	if got != "x.php big.php big.php y.php " {
+		t.Error(got)
+	}
+}
+
 // The class of a constant is what the state is about.
 func TestStateSubjects(t *testing.T) {
 	var w writtenState

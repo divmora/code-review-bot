@@ -21,6 +21,7 @@ import (
 
 const (
 	maxStateTerms   = 10 // fields and constants looked up per finding
+	maxReadersFile  = 2  // of them from one file
 	maxStateReaders = 5  // functions shown per finding
 	maxStateGreps   = 20 // repository searches per verification call
 	maxReaderFiles  = 12 // unchanged files read per finding
@@ -72,6 +73,7 @@ var noSubject = setOf("this", "self", "db", "log", "carbon", "exception", "throw
 // models and tables they write to.
 type writtenState struct {
 	names, weak, subjects []string
+	consts                []string // the names that are constants
 	fields                []string // the weak names that are fields
 }
 
@@ -134,8 +136,11 @@ func (w *writtenState) scan(line string) {
 		}
 	}
 	for _, m := range constRe.FindAllStringSubmatch(line, -1) {
-		w.add(m[1])
-		w.add(m[2])
+		for _, n := range m[1:] {
+			if w.add(n); slices.Contains(w.names, n) && !slices.Contains(w.consts, n) {
+				w.consts = append(w.consts, n)
+			}
+		}
 	}
 	for _, m := range goConstRe.FindAllStringSubmatch(line, -1) {
 		if m[3] == "" {
@@ -245,14 +250,24 @@ type stateReader struct {
 	line     int
 	from, to int
 	text     string
-	fit      int // how surely it reads this state, 0 best
-	rank     int // lines that test it first, lines that only set it last
+	fit      int  // how surely it reads this state, 0 best
+	exact    bool // its function names a constant that was written
+	hits     int  // how much of the state its function names
+	rank     int  // lines that test it first, lines that only set it last
 }
 
 // better orders readers: the same model and field first, then the model
 // alone (a missing check names no field), then a field of the same name.
 func (r stateReader) better(o stateReader) bool {
-	return r.fit < o.fit || r.fit == o.fit && r.rank < o.rank
+	switch {
+	case r.fit != o.fit:
+		return r.fit < o.fit
+	case r.exact != o.exact:
+		return r.exact
+	case r.rank != o.rank:
+		return r.rank < o.rank
+	}
+	return r.hits > o.hits
 }
 
 // arrows are no comparison.
@@ -306,6 +321,16 @@ func (w *writtenState) readersIn(p string, lines []string) []stateReader {
 		default:
 			r.fit = 2
 		}
+		body := map[string]bool{}
+		for _, x := range wordRe.FindAllString(strings.Join(lines[r.from-1:r.to], "\n"), -1) {
+			body[norm(x)] = true
+		}
+		for _, n := range slices.Concat(w.names, w.weak) {
+			if body[norm(n)] {
+				r.hits++
+			}
+		}
+		r.exact = slices.ContainsFunc(w.consts, func(n string) bool { return body[norm(n)] })
 		if k := slices.IndexFunc(out, func(o stateReader) bool { return r.from <= o.to && r.to >= o.from }); k >= 0 {
 			if r.better(out[k]) {
 				out[k] = r
@@ -345,7 +370,8 @@ constants, counters) set around the cited lines, in their new version. Found by 
 a guard: a reader that rejects this state (skips runs with errors, checks the count as well as the status) prevents the
 harm, and the finding is a "false_positive". A reader that lets it through confirms the finding: name its path and line
 in the reason, also when what is wrong is that it never checks this state. A function that reads another table or model,
-or another thing with the same name, says nothing either way. Never anchor a finding here.
+or another thing with the same name, says nothing either way. The list can be incomplete: other readers may exist, so
+that one isn't here is a reason for a question, never for dropping a finding. Never anchor a finding here.
 </note>
 `
 
@@ -410,6 +436,11 @@ func stateBlock(ctx context.Context, in Input, fs []Finding, files []*diff.File,
 // can be the very bug.
 func pickReaders(rs []stateReader) []stateReader {
 	sort.SliceStable(rs, func(i, j int) bool { return rs[i].better(rs[j]) })
+	perFile := map[string]int{}
+	rs = slices.DeleteFunc(rs, func(r stateReader) bool {
+		perFile[r.path]++
+		return perFile[r.path] > maxReadersFile
+	})
 	var bare []stateReader
 	for _, r := range rs {
 		if r.fit == 1 && len(bare) < 2 {
