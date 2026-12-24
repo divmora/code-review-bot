@@ -402,8 +402,9 @@ A large PR is reviewed in several batches, so a finding can say something is mis
 - the verification pass gets the summary of every changed file and, for each finding, the added lines of other changed files that name its identifiers, paths or URIs, and treats a "missing" claim that one of them disproves as a false positive;
 - a "missing" finding the verification pass did not judge (verification off or failed, or a finding it added) whose identifier another changed file adds is posted as a question that points at that file. The JSON result's `cross_checked` counts them.
 - when a finding names a file the PR doesn't change (a stale bundle, say), the verification pass is told whether anything else in the repository names that file. A problem in a file nothing loads is a false positive. Files that are normally loaded without being named (Go, Java, C# and Ruby files, migrations, configuration) count as used.
+- when a finding names a function, class or column that is nowhere in the repository or the PR, the verification pass is told so. A finding that rests on something the reviewer made up is a false positive; names from a framework or a library are not held against it.
 
-Only the last of these needs a checkout, and none needs configuration.
+Only the last two of these need a checkout, and none needs configuration.
 
 ## Configuration files and precedence
 
