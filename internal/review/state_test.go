@@ -143,6 +143,31 @@ func TestStateReadersOfTheSameModel(t *testing.T) {
 	}
 }
 
+// The query names the short field and the table on different lines.
+func TestStateReadersInSQL(t *testing.T) {
+	send := "package sms\n\nfunc markSent(id int) {\n\tdb.Exec(`UPDATE sms_outbox SET status = $1`, db.StatusSent)\n}\n"
+	repo := MapSearch{
+		"store/due.go":  []byte("package store\n\nfunc due(limit int) {\n\trows := db.Query(`\n\t\tSELECT id\n\t\tFROM sms_outbox\n\t\tWHERE status = $1\n\t\tLIMIT $2`, st, limit)\n}\n"),
+		"store/user.go": []byte("package store\n\nfunc users() {\n\tif u.status == 1 {\n\t}\n}\n"),
+	}
+	f := fileOf(t, "sms/send.go", diff.Added, added("sms/send.go", send))
+	in := Input{Repo: defaults(), Search: repo, Files: []diff.File{f}}
+	got := stateBlock(context.Background(), in, []Finding{{Path: "sms/send.go", StartLine: 4, EndLine: 4, Body: "The next run sends it again."}},
+		[]*diff.File{&f}, map[string]string{"sms/send.go": send}, 9000)
+	if !strings.Contains(got, "WHERE status = $1") || strings.Contains(got, "store/user.go") {
+		t.Error(got)
+	}
+}
+
+// The class of a constant is what the state is about.
+func TestStateSubjects(t *testing.T) {
+	var w writtenState
+	w.scan("$log->update(['status' => BillPush::FAILED]);")
+	if len(w.subjects) != 1 || w.subjects[0] != "BillPush" {
+		t.Errorf("%q", w.subjects)
+	}
+}
+
 func TestReadRank(t *testing.T) {
 	for line, want := range map[string]int{
 		"$run->status = 'done';":          2,

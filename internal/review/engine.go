@@ -416,6 +416,12 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 	}
 	units := e.buildUnits(in, files, contents, notes)
 	batches := pack(units, e.Limits.BatchTokens-xf.reserve(e.Limits.BatchTokens), linkGroups(files))
+	for _, b := range batches {
+		seen := map[string]bool{}
+		for i := range b {
+			b[i].text = dropRepeatedConstants(b[i].text, seen)
+		}
+	}
 	log.Info("reviewing", "files", len(files), "batches", len(batches), "model", e.LLM.Name())
 
 	system := buildSystem(in.Repo, in.Guidelines)

@@ -97,10 +97,11 @@ type constLookup struct {
 	files    *fileCache
 	seen     map[constRef]constDef
 	left     int
+	classes  map[string][]string // the files that define a class
 }
 
 func newConstLookup(in Input, contents map[string]string) *constLookup {
-	c := &constLookup{in: in, contents: contents, files: &fileCache{search: in.Search, files: map[string][]string{}}, seen: map[constRef]constDef{}, left: maxConstLookups}
+	c := &constLookup{in: in, contents: contents, files: &fileCache{search: in.Search, files: map[string][]string{}}, seen: map[constRef]constDef{}, left: maxConstLookups, classes: map[string][]string{}}
 	for p, s := range contents {
 		c.files.files[p] = splitLines(s)
 	}
@@ -191,6 +192,19 @@ func (c *constLookup) lookup(ctx context.Context, r constRef, own string) constD
 			}
 		}
 	}
+	// By its class first: a role used in 300 places is too common to find
+	// by its own name.
+	if r.class != "" {
+		for _, p := range c.classFiles(ctx, r.class) {
+			if !isTest(p) {
+				try(p)
+			}
+		}
+		if len(ofIt) > 0 {
+			return c.shown(ofIt, r)
+		}
+		all = nil
+	}
 	paths := sortedMapKeys(c.contents)
 	missing := "no definition found"
 	if c.in.Search == nil {
@@ -223,10 +237,45 @@ func (c *constLookup) lookup(ctx context.Context, r constRef, own string) constD
 	if len(found) == 0 {
 		found = all
 	}
-	switch {
-	case len(found) == 0:
+	if len(found) == 0 {
 		return constDef{why: missing}
-	case len(found) > 1:
+	}
+	return c.shown(found, r)
+}
+
+// classFiles are the files that define a class or enum by this name.
+func (c *constLookup) classFiles(ctx context.Context, class string) []string {
+	if ps, ok := c.classes[class]; ok {
+		return ps
+	}
+	var out []string
+	for _, p := range sortedMapKeys(c.contents) {
+		if ofClass(p, c.files.files[p], class) {
+			out = append(out, p)
+		}
+	}
+	for _, kind := range []string{"class ", "enum ", "interface ", "trait ", "const "} {
+		if c.in.Search == nil || len(out) > 0 {
+			break
+		}
+		ms, _, err := c.in.Search.Grep(ctx, kind+class, grepLimit)
+		if err != nil {
+			break
+		}
+		for _, m := range ms {
+			old := c.in.SearchAtBase && slices.ContainsFunc(c.in.Files, func(f diff.File) bool { return f.Path == m.Path || f.OldPath == m.Path })
+			if !old && !slices.Contains(out, m.Path) && usable(&c.in.Repo, m.Path) {
+				out = append(out, m.Path)
+			}
+		}
+	}
+	c.classes[class] = out
+	return out
+}
+
+// shown renders the only definition found, or says there are several.
+func (c *constLookup) shown(found []Match, r constRef) constDef {
+	if len(found) > 1 {
 		var at []string
 		for _, m := range found[:min(len(found), 4)] {
 			at = append(at, fmt.Sprintf("%s:%d", m.Path, m.Line))
@@ -304,6 +353,35 @@ func listEnd(lines []string, i int) int {
 		}
 	}
 	return i
+}
+
+var constantRe = regexp.MustCompile(`(?ms)^<constant name=.*?^</constant>\n`)
+
+// dropRepeatedConstants removes the definitions that an earlier part of the
+// same prompt shows already.
+func dropRepeatedConstants(text string, seen map[string]bool) string {
+	i := strings.Index(text, "<constants>\n"+constNote)
+	if i < 0 {
+		return text
+	}
+	j := strings.Index(text[i:], "</constants>\n")
+	if j < 0 {
+		return text
+	}
+	j += i + len("</constants>\n")
+	left := 0
+	block := constantRe.ReplaceAllStringFunc(text[i:j], func(s string) string {
+		if seen[s] {
+			return ""
+		}
+		seen[s] = true
+		left++
+		return s
+	})
+	if left == 0 {
+		block = ""
+	}
+	return text[:i] + block + text[j:]
 }
 
 func (d constDef) render(name string) string {

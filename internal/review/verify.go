@@ -365,6 +365,7 @@ func (e *Engine) verifyPerStep(ctx context.Context, res *Result, in Input, byPat
 	budget := e.Limits.BatchTokens * 4
 	var sent []string
 	vis := map[string]visible{}
+	seen := map[string]bool{}
 	for _, p := range sortedKeys(files) {
 		f := byPath[p]
 		if f == nil {
@@ -379,7 +380,7 @@ func (e *Engine) verifyPerStep(ctx context.Context, res *Result, in Input, byPat
 				continue
 			}
 		}
-		b.WriteString(block)
+		b.WriteString(dropRepeatedConstants(block, seen))
 		sent = append(sent, p)
 		vis[p] = shown
 	}

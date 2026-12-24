@@ -185,3 +185,24 @@ func TestConstDefinitionForms(t *testing.T) {
 		t.Errorf("%+v", d)
 	}
 }
+
+// A role used everywhere is found by its class, and shown once per prompt.
+func TestCommonConstant(t *testing.T) {
+	repo := MapSearch{"z/Role.php": []byte(roleClass), "a/Plan.php": []byte("<?php\nclass Plan {\n const EDITOR = 1;\n}\n")}
+	for i := range grepLimit + 50 {
+		repo[fmt.Sprintf("f%03d.php", i)] = []byte("<?php\n$x = Role::EDITOR;\n")
+	}
+	in := Input{Repo: defaults(), Search: repo}
+	d := newConstLookup(in, nil).find(context.Background(), constRef{"Role", "EDITOR"}, "x.php")
+	if d.path != "z/Role.php" || d.line != 4 {
+		t.Fatalf("%+v", d)
+	}
+	block := "<file>\n<constants>\n" + constNote + d.render("Role::EDITOR") + "</constants>\n<diff>\n"
+	seen := map[string]bool{}
+	if got := dropRepeatedConstants(block, seen); got != block {
+		t.Errorf("the first one changed:\n%s", got)
+	}
+	if got := dropRepeatedConstants(block, seen); got != "<file>\n<diff>\n" {
+		t.Errorf("shown twice:\n%s", got)
+	}
+}
