@@ -387,6 +387,7 @@ func (e *Engine) verifyPerStep(ctx context.Context, res *Result, in Input, byPat
 	// when the files above used up the budget.
 	extra := manifestBlock(all, res.FileSummaries, verifyManifestNote, max(4000, (budget-b.Len())/5))
 	extra += evidenceBlock(cands, all, max(4000, (budget-b.Len()-len(extra))/3))
+	extra += fileUseBlock(ctx, in, cands)
 	// Related code from other files can confirm a finding (a caller left
 	// behind) or disprove it (the callee already handles the case).
 	b.WriteString(xf.block(sent, vis, (budget-b.Len()-len(extra))/4))
