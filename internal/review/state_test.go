@@ -1,0 +1,169 @@
+package review
+
+import (
+	"context"
+	"errors"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/divmora/code-review-bot/internal/llm"
+	"github.com/divmora/code-review-bot/pkg/diff"
+)
+
+const syncJob = `<?php
+class SyncJob {
+    public function handle() {
+        foreach ($this->rows() as $row) {
+            try {
+                $this->writeRow($row);
+            } catch (Throwable $e) {
+                $errors++;
+            }
+        }
+        $run->update([
+            'status' => 'completed',
+            'error_count' => $errors,
+        ]);
+    }
+}
+`
+
+// lateFinding is on the catch: it names no field and no reader.
+const lateFinding = `{"path":"app/SyncJob.php","start_line":7,"end_line":9,"severity":"major","category":"reliability","title":"Failed rows are lost",` +
+	`"body":"` + "`writeRow()`" + ` errors are only counted, so the run counts as the last successful sync and the rows are never retried.","confidence":0.9}`
+
+func reader(cond string) string {
+	return "<?php\nclass RunRepository {\n    public function lastGood(): ?Run\n    {\n        $q = Run::query()->latest();\n        $q->where('status', 'completed');\n" +
+		cond + "        return $q->first();\n    }\n\n    public function unrelated() {\n        return 1;\n    }\n}\n"
+}
+
+func added(path, content string) string {
+	return "@@ -0,0 +1," + strconv.Itoa(strings.Count(content, "\n")) + " @@\n+" + strings.ReplaceAll(strings.TrimSuffix(content, "\n"), "\n", "\n+") + "\n"
+}
+
+func TestStateReadersForLaterEffects(t *testing.T) {
+	guard := "        $q->where('error_count', 0);\n"
+	for _, c := range []struct {
+		name          string
+		changed, repo map[string]string // besides the job
+		noContent     bool
+		verdict       string
+		want, not     []string
+		kept          bool
+		kind          string
+	}{
+		{name: "guard in another changed file", changed: map[string]string{"app/RunRepository.php": reader(guard)}, verdict: "false_positive",
+			want: []string{`<code path="app/RunRepository.php"`, "    7 |         $q->where('error_count', 0);", "    3 |     public function lastGood"}, not: []string{"unrelated"}},
+		{name: "guard, only the diff", changed: map[string]string{"app/RunRepository.php": reader(guard)}, noContent: true, verdict: "false_positive",
+			want: []string{"    7 |         $q->where('error_count', 0);"}},
+		{name: "reader checks only the status", changed: map[string]string{"app/RunRepository.php": reader("")}, verdict: "confirmed",
+			want: []string{"    6 |         $q->where('status', 'completed');"}, kept: true},
+		{name: "guard in an unchanged file", repo: map[string]string{"app/RunRepository.php": reader(guard), "tests/RunTest.php": reader(guard)}, verdict: "false_positive",
+			want: []string{`<code path="app/RunRepository.php"`, "    7 |         $q->where('error_count', 0);"}, not: []string{"tests/RunTest.php"}},
+		{name: "reader not shown", changed: map[string]string{"app/Other.php": "<?php\nfunction other() {\n}\n"}, verdict: "question",
+			want: []string{"(no reader found"}, kept: true, kind: KindQuestion},
+	} {
+		for _, layout := range []string{"shared", "per_step"} {
+			t.Run(c.name+"/"+layout, func(t *testing.T) {
+				now := map[string]string{"app/SyncJob.php": syncJob}
+				for p, s := range c.changed {
+					now[p] = s
+				}
+				in := Input{Repo: defaults()}
+				for _, p := range sortedMapKeys(now) {
+					in.Files = append(in.Files, fileOf(t, p, diff.Added, added(p, now[p])))
+				}
+				in.Content = func(_ context.Context, p string) ([]byte, error) {
+					if s, ok := now[p]; ok && !c.noContent {
+						return []byte(s), nil
+					}
+					return nil, errors.New("no such file")
+				}
+				if c.repo != nil {
+					repo := MapSearch{}
+					for p, s := range c.repo {
+						repo[p] = []byte(s)
+					}
+					in.Search = repo
+				}
+				lim := limits()
+				lim.PromptLayout = layout
+				fake := &scripted{
+					review: func(r llm.Request) (string, error) { return `{"files":[],"comments":[` + lateFinding + `]}`, nil },
+					verify: `{"verdicts":[{"id":1,"verdict":"` + c.verdict + `","reason":"r","confidence":0.9,"preexisting":false}],"missed":[]}`,
+				}
+				res, err := (&Engine{LLM: fake, Limits: lim, Logger: quiet, FindingsOnly: true}).Run(context.Background(), in)
+				if err != nil {
+					t.Fatal(err)
+				}
+				block := ""
+				for _, r := range fake.requests {
+					if r.Schema == verifySchema {
+						_, block, _ = strings.Cut(r.Messages[len(r.Messages)-1].Content, "\n<state_readers>\n")
+						block, _, _ = strings.Cut(block, "</state_readers>")
+					}
+				}
+				for _, w := range c.want {
+					if !strings.Contains(block, w) {
+						t.Errorf("lacks %q:\n%s", w, block)
+					}
+				}
+				for _, w := range c.not {
+					if strings.Contains(block, w) {
+						t.Errorf("has %q:\n%s", w, block)
+					}
+				}
+				if (len(res.Findings) == 1) != c.kept || c.kept && res.Findings[0].Kind != c.kind {
+					t.Errorf("findings = %+v", res.Findings)
+				}
+			})
+		}
+	}
+}
+
+func TestStateWritten(t *testing.T) {
+	for line, want := range map[string]string{
+		"$run->error_count += 1;":                     "error_count|",
+		"  self.last_synced_at = now()":               "last_synced_at|",
+		"run.Status = RunStatus.Completed":            "Completed|Status",
+		"'state' => 'done',":                          "|state,done",
+		"repo.update(status=\"done\", failed_rows=n)": "failed_rows|status,done",
+		"UPDATE runs SET sync_state = 'done'":         "sync_state|done",
+		"if (run.errorCount == 0) {":                  "|",
+		"$rows = load();":                             "|",
+		"// run.error_count = 1":                      "|",
+		"  ErrorCount: failed,":                       "ErrorCount|",
+	} {
+		var w writtenState
+		w.scan(line)
+		if got := strings.Join(w.names, ",") + "|" + strings.Join(w.weak, ","); got != want {
+			t.Errorf("%s: %s, want %s", line, got, want)
+		}
+	}
+	w := writtenState{names: []string{"error_count"}, weak: []string{"status", "done"}}
+	for line, want := range map[string]bool{"run.errorCount > 0": true, "WHERE status = 'done'": true, "return status;": false} {
+		if w.reads(line) != want {
+			t.Errorf("reads(%q) != %v", line, want)
+		}
+	}
+}
+
+func TestClaimsLater(t *testing.T) {
+	for s, want := range map[string]bool{
+		"The next sync run will skip these rows.":           true,
+		"This counts as successful.":                        true,
+		"The watermark advances past the failed rows.":      true,
+		"The run is treated as the last completed one.":     true,
+		"`id` can be nil here, which panics.":               false,
+		"The SQL is built from the request's `name` field.": false,
+	} {
+		if claimsLater(Finding{Title: "T", Body: s}) != want {
+			t.Errorf("%q: want %v", s, want)
+		}
+	}
+	// Others' prompts stay as they are.
+	if got := stateBlock(context.Background(), Input{}, []Finding{{Path: "a.go", Body: "x is nil"}}, nil, nil, 9000); got != "" {
+		t.Error(got)
+	}
+}
