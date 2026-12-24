@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"path"
 	"regexp"
 	"slices"
 	"sort"
@@ -100,6 +101,47 @@ func parseDef(line string) (defInfo, bool) {
 	return defInfo{}, false
 }
 
+// bareMethodRe is the start of a JavaScript or TypeScript class or object
+// method without a modifier that names it one: `save(row): void {`.
+var bareMethodRe = regexp.MustCompile(`^\s+(?:(?:static|async|get|set)\s+)*\*?([A-Za-z_$][\w$]*)\s*(?:<[^()]*>)?\(`)
+
+// bodyRe is what follows a method's parameters: a return type and "{".
+var bodyRe = regexp.MustCompile(`^\s*(?::[^;={]+)?\{`)
+
+// parseDefIn is parseDef for a line of the file at path. In JavaScript and
+// TypeScript it also knows methods without a modifier; elsewhere the same
+// text can be a call with a trailing block (Kotlin, Ruby).
+func parseDefIn(path, line string) (defInfo, bool) {
+	if d, ok := parseDef(line); ok || !isScript(path) {
+		return d, ok
+	}
+	m := bareMethodRe.FindStringSubmatchIndex(line)
+	if m == nil || keywords[line[m[2]:m[3]]] {
+		return defInfo{}, false
+	}
+	depth := 1
+	for i := m[1]; i < len(line); i++ {
+		switch line[i] {
+		case '(':
+			depth++
+		case ')':
+			depth--
+		}
+		if depth == 0 {
+			return defInfo{name: line[m[2]:m[3]], method: true}, bodyRe.MatchString(line[i+1:])
+		}
+	}
+	return defInfo{}, false
+}
+
+func isScript(p string) bool {
+	switch path.Ext(p) {
+	case ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts", ".vue":
+		return true
+	}
+	return false
+}
+
 // keywords and names too generic to look up: their "call sites" would be
 // unrelated code.
 var keywords = setOf(
@@ -183,21 +225,21 @@ func fileSymbols(f *diff.File, content string) (defs, encl, calls []symbol) {
 		// git's hunk header names the last definition-like line above the
 		// hunk, which need not enclose it; trust it only for a hunk with no
 		// added lines, where there is nothing to scan from.
-		if d, ok := parseDef(h.Section); ok && !hasAdds(h) {
+		if d, ok := parseDefIn(f.Path, h.Section); ok && !hasAdds(h) {
 			add(&encl, symbol{defInfo: d, caller: true, from: f.Path})
 		}
 		for _, l := range h.Lines {
 			if l.Kind == diff.Context {
 				continue
 			}
-			if d, ok := parseDef(l.Text); ok {
+			if d, ok := parseDefIn(f.Path, l.Text); ok {
 				add(&defs, symbol{defInfo: d, caller: true, from: f.Path})
 				continue
 			}
 			if l.Kind != diff.Add {
 				continue
 			}
-			if d, ok := enclosingDef(lines, l.NewNo, l.Text); ok {
+			if d, ok := enclosingDef(f.Path, lines, l.NewNo, l.Text); ok {
 				add(&encl, symbol{defInfo: d, caller: true, from: f.Path})
 			}
 			text := l.Text
@@ -231,7 +273,7 @@ func indentOf(s string) int { return len(s) - len(strings.TrimLeft(s, " \t")) }
 // enclosingDef finds the definition a line sits in by scanning up the new
 // file for a less indented definition. It gives up at top-level code that
 // is not a definition (the previous function ended).
-func enclosingDef(lines []string, newNo int, text string) (defInfo, bool) {
+func enclosingDef(path string, lines []string, newNo int, text string) (defInfo, bool) {
 	if newNo <= 1 || newNo > len(lines) {
 		return defInfo{}, false
 	}
@@ -249,7 +291,7 @@ func enclosingDef(lines []string, newNo int, text string) (defInfo, bool) {
 		if li >= ind {
 			continue
 		}
-		if d, ok := parseDef(l); ok {
+		if d, ok := parseDefIn(path, l); ok {
 			return d, true
 		}
 		if li == 0 && !strings.HasPrefix(t, "//") && !strings.HasPrefix(t, "#") && !strings.HasPrefix(t, "@") &&
@@ -278,9 +320,9 @@ type symbolContext struct {
 	common    bool
 	uses      []string
 	definedIn string
-	// unseen counts the lines naming a removed symbol that were left out:
-	// in generated or excluded files, or too long to judge.
-	unseen int
+	// unseen are the lines naming a removed symbol that were left out: in
+	// generated or excluded files, or too long to judge.
+	unseen []string
 }
 
 // crossFile holds the related code found for a review.
@@ -366,13 +408,13 @@ func (e *Engine) newCrossFile(ctx context.Context, in Input, files []*diff.File,
 	for _, f := range files {
 		names := map[string]bool{}
 		for _, l := range strings.Split(contents[f.Path], "\n") {
-			if d, ok := parseDef(l); ok {
+			if d, ok := parseDefIn(f.Path, l); ok {
 				names[d.name] = true
 			}
 		}
 		for _, h := range f.Hunks {
 			for _, l := range h.Lines {
-				if d, ok := parseDef(l.Text); ok && l.Kind != diff.Del {
+				if d, ok := parseDefIn(f.Path, l.Text); ok && l.Kind != diff.Del {
 					names[d.name] = true
 				}
 			}
@@ -527,7 +569,7 @@ func (cf *crossFile) findLocal(files []*diff.File, calls []symbol, contents map[
 		}
 		lines[f.Path] = strings.Split(strings.TrimSuffix(contents[f.Path], "\n"), "\n")
 		for i, l := range lines[f.Path] {
-			if d, ok := parseDef(l); ok {
+			if d, ok := parseDefIn(f.Path, l); ok {
 				defs[d.name] = append(defs[d.name], def{f.Path, i + 1})
 			}
 		}
@@ -622,13 +664,13 @@ func (cf *crossFile) lookup(ctx context.Context, in Input, fc *fileCache, s symb
 			continue
 		}
 		if !usable(&in.Repo, m.Path) || len(m.Text) > 500 {
-			sc.unseen++
+			sc.unseen = append(sc.unseen, fmt.Sprintf("%s:%d", m.Path, m.Line))
 			continue
 		}
 		if s.module && !importRe.MatchString(m.Text) {
 			continue
 		}
-		if d, ok := parseDef(m.Text); ok {
+		if d, ok := parseDefIn(m.Path, m.Text); ok {
 			if d.name == s.name {
 				defs = append(defs, m)
 				continue

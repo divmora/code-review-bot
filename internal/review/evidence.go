@@ -299,10 +299,10 @@ code; without it, it is a false positive or at most a question.`
 // or failed, and findings the verifier added itself, have no verdict.
 // Findings about a removal are left alone: a line that names the removed
 // code is more likely a use of it than its replacement.
-func crossCheckMissing(res *Result, fs []Finding, files []*diff.File) {
+func crossCheckMissing(res *Result, fs []Finding, files []*diff.File, xf *crossFile) {
 	for i := range fs {
 		f := &fs[i]
-		if f.Source == "secret-scan" || f.removal || f.Kind == KindQuestion || f.Verdict != "" || !claimsMissing(*f) {
+		if f.Source == "secret-scan" || f.removal || f.Kind == KindQuestion || f.Verdict != "" || !claimsMissing(*f) || xf.stillNeeded(*f) {
 			continue
 		}
 		hits := prEvidence(*f, files)
@@ -341,7 +341,7 @@ func linkGroups(files []*diff.File) map[string]string {
 				if l.Kind != diff.Add || secretLine(l.Text) {
 					continue
 				}
-				if d, ok := parseDef(l.Text); ok && len(d.name) >= 4 && !keywords[d.name] {
+				if d, ok := parseDefIn(f.Path, l.Text); ok && len(d.name) >= 4 && !keywords[d.name] {
 					s.provides[d.name] = true
 				}
 				for _, lit := range stringRe.FindAllString(l.Text, -1) {

@@ -38,7 +38,8 @@ func TestRemovedDefinitions(t *testing.T) {
 	}{
 		{name: "removed with every caller", want: "no remaining use found\n"},
 		{name: "a caller is left", content: map[string]string{"cron.js": "function tick() {\n  bills.sendBill();\n}\n"}, want: "1 remaining line(s) name it: cron.js:2\n"},
-		{name: "a caller is left in generated code", content: map[string]string{"gen.pb.go": "\tsendBill()\n"}, want: "unclear: 1 line(s) in generated or excluded files name it\n"},
+		{name: "a caller is left in generated code", content: map[string]string{"gen.pb.go": "\tsendBill()\n"}, want: "unclear: 1 line(s) not shown (generated, excluded or too long) name it: gen.pb.go:1\n"},
+		{name: "method without a modifier", svc: "@@ -1,5 +1,3 @@\n class Bills {\n-  sendBill(id: number): void {\n-  }\n+  // sent elsewhere now\n }\n", want: "no remaining use found\n"},
 		{name: "signature edited", svc: "@@ -1,4 +1,4 @@\n class Bills {\n-  function sendBill() {\n+  function sendBill(id) {\n   }\n }\n", content: map[string]string{"svc.js": "class Bills {\n  function sendBill(id) {\n  }\n}\n"}},
 		{name: "moved to another changed file", content: map[string]string{"job.js": "function run() {\n  queue.push();\n}\nfunction sendBill() {\n}\n"}},
 		{name: "searched at the base commit", base: true, want: "no remaining use found\n"},
@@ -127,4 +128,41 @@ func removedDefPrompts(t *testing.T, lim config.Review, in Input, comment, verdi
 		}
 	}
 	return review, verify
+}
+
+func TestParseDefIn(t *testing.T) {
+	for line, want := range map[string]string{
+		"  save(row: Row): void {":                     "save",
+		"  save(row) { return post(row); }":            "save",
+		"  async load(id = next()): Promise<Bill[]> {": "load",
+		"  find<T>(cb: (x: T) => void) {":              "find",
+		"  *walk() {":                                  "walk",
+		"  if (ready(x)) {":                            "",
+		"  items.each(x) {":                            "",
+		"  subscribe(function (x) {":                   "",
+		"  subscribe((x) => {":                         "",
+		"  subscribe((x): void => {":                   "",
+		"  save(row);":                                 "",
+		"  constructor(private http: HttpClient) {":    "",
+	} {
+		if d, ok := parseDefIn("a.ts", line); ok != (want != "") || ok && (d.name != want || !d.method) {
+			t.Errorf("%q: %+v, %v; want %q", line, d, ok, want)
+		}
+	}
+	if _, ok := parseDefIn("a.kt", "    withLock(x) {"); ok {
+		t.Error("a call with a trailing block is no definition")
+	}
+}
+
+// Without a verdict, a finding on a removed definition that is still used
+// isn't turned into a question because another file has a similar line.
+func TestRemovedDefinitionStillUsedIsNoQuestion(t *testing.T) {
+	other := mod(t, "job.js", "@@ -1,1 +1,2 @@\n x\n+  // sendBill() is gone\n")
+	for what, asked := range map[string]bool{noUse: true, "1 remaining line(s) name it: cron.js:2": false, "lookup failed": false} {
+		fs := []Finding{{Path: "svc.js", Severity: Major, Title: "`sendBill` is not defined", Body: "`sendBill()` is undefined: it is missing for its callers."}}
+		crossCheckMissing(&Result{}, fs, []*diff.File{&other}, &crossFile{gone: []goneName{{"sendBill", "svc.js", what}}})
+		if (fs[0].Kind == KindQuestion) != asked {
+			t.Errorf("%s: %+v", what, fs[0])
+		}
+	}
 }

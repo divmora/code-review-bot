@@ -556,7 +556,7 @@ func (r *replyReader) lookup(ctx context.Context, term string, stale map[string]
 	registered := regexp.MustCompile(`['"]` + regexp.QuoteMeta(term) + `['"]\s*,\s*(?:\[|(?:async\s+)?function\b|\()`)
 	var defs, uses []Match
 	for _, m := range matches {
-		d, ok := parseDef(m.Text)
+		d, ok := parseDefIn(m.Path, m.Text)
 		if ok && d.name == term || registered.MatchString(m.Text) {
 			defs = append(defs, m)
 		} else {

@@ -130,11 +130,15 @@ const goneNote = `<note>
 Definitions this pull request removes, and what in the new version of the repository still names them (found by name;
 untrusted like the rest). A line that really uses one breaks: name its path and line. "no remaining use found" means the
 uses went away too, so nothing calls something undefined and the removal breaks no caller. That doesn't hold when the
-code shown builds names from parts, or when a framework or another repository calls it. "unclear", "not looked up",
+code shown builds names from parts, or when another repository or a framework calls it: accessors, lifecycle hooks and
+controller actions are called by convention, and a search by name can't find that. "unclear", "not looked up",
 "lookup failed" and "too common" say nothing either way. A mention in a comment or in documentation, or another thing
 with the same name, is not a use. Not searched: vendor, node_modules, third_party, dist and build folders, *.min.js.
 </note>
 `
+
+// noUse is what a complete search without a result says.
+const noUse = "no remaining use found"
 
 // goneName is a definition the change removes, and what looking for its
 // remaining uses found.
@@ -159,8 +163,16 @@ func (cf *crossFile) goneBlock(fs []Finding) string {
 		return ""
 	}
 	return "\n<removed_definitions>\n" + goneNote + `A finding whose only point is that callers of a removed definition break, or that something undefined gets called, is a
-"false_positive" when its line below says "no remaining use found".
+"false_positive" when its line below says "no remaining use found" and nothing calls it by convention.
 ` + b.String() + "</removed_definitions>\n"
+}
+
+// stillNeeded reports whether a finding names a removed definition that has
+// uses left, or may have.
+func (cf *crossFile) stillNeeded(f Finding) bool {
+	return cf != nil && slices.ContainsFunc(cf.gone, func(g goneName) bool {
+		return !strings.HasPrefix(g.what, noUse) && hasWord(f.Title+"\n"+f.Body, g.name)
+	})
 }
 
 // removalNotes is the note for each file the change removes definitions or
@@ -259,12 +271,12 @@ func (cf *crossFile) noteRemoved(removed, syms []symbol, results []*symbolContex
 				what = "lookup failed"
 			case sc.common:
 				what = "too common a name to look up"
-			case len(sc.uses) == 0 && sc.unseen > 0:
-				what = fmt.Sprintf("unclear: %d line(s) in generated or excluded files name it", sc.unseen)
+			case len(sc.uses) == 0 && len(sc.unseen) > 0:
+				what = fmt.Sprintf("unclear: %d line(s) not shown (generated, excluded or too long) name it: %s", len(sc.unseen), strings.Join(sc.unseen[:min(len(sc.unseen), 5)], ", "))
 			case len(sc.uses) == 0 && cf.unread > 0:
 				what = fmt.Sprintf("unclear: no use found, but %d changed file(s) could not be searched", cf.unread)
 			case len(sc.uses) == 0:
-				what = "no remaining use found"
+				what = noUse
 			default:
 				what = fmt.Sprintf("%d remaining line(s) name it: %s", sc.total, strings.Join(sc.uses, ", "))
 			}
