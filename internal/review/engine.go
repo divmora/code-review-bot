@@ -592,8 +592,8 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 		}
 		kept = e.filter(res, in, kept) // fingerprints and dedupes findings the verifier added
 	}
-	crossCheckMissing(res, kept, files)
-	crossCheckMissing(res, res.Repeated, files)
+	crossCheckMissing(res, kept, files, xf)
+	crossCheckMissing(res, res.Repeated, files, xf)
 	e.rankAndCap(res, in, kept)
 	res.SeverityMix = severityMix(append(append([]Finding{}, res.Findings...), res.Overflow...))
 	e.checkReplies(ctx, res, &in)

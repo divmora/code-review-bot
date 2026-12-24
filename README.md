@@ -376,6 +376,7 @@ The reviewer and the verifier also read the messages of the PR's commits, so a c
 Many bugs live in files the PR doesn't touch: a changed signature or return value whose callers weren't updated, or a call into code whose contract the change gets wrong. So the reviewer and the verifier also get related code from other files, within the token budget:
 
 - **callers**: call sites (with their surrounding function) of the functions, methods and types the change defines or edits, up to `review.cross_file.max_call_sites` (3) each, from different files first and non-test code first;
+- **removed definitions**: for a function, method or type the change removes, in any changed file, what in the new version still uses it, or that no use is left. So a caller that was missed is named, and a method removed together with all its callers isn't reported as undefined. Moved and edited definitions don't count as removed. When the search could not cover everything, the bot is told so and draws nothing from it;
 - **definitions**: the functions the added lines call that the prompt doesn't show, with their doc comment and body: in other files, in changed files of another batch, or in the part of a large file that is left out;
 - **leftovers**: when the change replaces a call or a text (a retired function, a label), up to 4 of the places that still use the old one. If they need the same change, the bot reports it on the changed line.
 

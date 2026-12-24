@@ -130,7 +130,7 @@ func (sh *sharedLayout) label(step string, i int) string {
 // batch that holds candidates, on that batch's prefix, run in parallel.
 // The verdicts come back numbered as in candidates. err is set only when
 // every call failed; partial names the failed ones.
-func (e *Engine) verifyShared(ctx context.Context, res *Result, in Input, byPath map[string]*diff.File, sh *sharedLayout, findings []Finding, candidates []int) (out verifyOutput, usage llm.Usage, partial string, err error) {
+func (e *Engine) verifyShared(ctx context.Context, res *Result, in Input, byPath map[string]*diff.File, xf *crossFile, sh *sharedLayout, findings []Finding, candidates []int) (out verifyOutput, usage llm.Usage, partial string, err error) {
 	groups := make([][]int, len(sh.batches)) // positions in candidates, per batch
 	for n, i := range candidates {
 		g := sh.batchFor(findings[i])
@@ -171,6 +171,7 @@ func (e *Engine) verifyShared(ctx context.Context, res *Result, in Input, byPath
 			t.WriteString(evidenceBlock(cands, all, max(4000, e.Limits.BatchTokens*4/6)))
 			t.WriteString(fileUseBlock(ctx, in, cands))
 			t.WriteString(unknownNamesBlock(ctx, in, cands))
+			t.WriteString(xf.goneBlock(cands))
 			t.WriteString("\n<candidate_findings>\n")
 			for k, f := range cands {
 				t.WriteString(candidate(k+1, f, byPath))

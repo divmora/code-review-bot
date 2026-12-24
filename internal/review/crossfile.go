@@ -3,6 +3,8 @@ package review
 import (
 	"context"
 	"fmt"
+	"maps"
+	"path"
 	"regexp"
 	"slices"
 	"sort"
@@ -99,6 +101,47 @@ func parseDef(line string) (defInfo, bool) {
 	return defInfo{}, false
 }
 
+// bareMethodRe is the start of a JavaScript or TypeScript class or object
+// method without a modifier that names it one: `save(row): void {`.
+var bareMethodRe = regexp.MustCompile(`^\s+(?:(?:static|async|get|set)\s+)*\*?([A-Za-z_$][\w$]*)\s*(?:<[^()]*>)?\(`)
+
+// bodyRe is what follows a method's parameters: a return type and "{".
+var bodyRe = regexp.MustCompile(`^\s*(?::[^;={]+)?\{`)
+
+// parseDefIn is parseDef for a line of the file at path. In JavaScript and
+// TypeScript it also knows methods without a modifier; elsewhere the same
+// text can be a call with a trailing block (Kotlin, Ruby).
+func parseDefIn(path, line string) (defInfo, bool) {
+	if d, ok := parseDef(line); ok || !isScript(path) {
+		return d, ok
+	}
+	m := bareMethodRe.FindStringSubmatchIndex(line)
+	if m == nil || keywords[line[m[2]:m[3]]] {
+		return defInfo{}, false
+	}
+	depth := 1
+	for i := m[1]; i < len(line); i++ {
+		switch line[i] {
+		case '(':
+			depth++
+		case ')':
+			depth--
+		}
+		if depth == 0 {
+			return defInfo{name: line[m[2]:m[3]], method: true}, bodyRe.MatchString(line[i+1:])
+		}
+	}
+	return defInfo{}, false
+}
+
+func isScript(p string) bool {
+	switch path.Ext(p) {
+	case ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts", ".vue":
+		return true
+	}
+	return false
+}
+
 // keywords and names too generic to look up: their "call sites" would be
 // unrelated code.
 var keywords = setOf(
@@ -182,21 +225,21 @@ func fileSymbols(f *diff.File, content string) (defs, encl, calls []symbol) {
 		// git's hunk header names the last definition-like line above the
 		// hunk, which need not enclose it; trust it only for a hunk with no
 		// added lines, where there is nothing to scan from.
-		if d, ok := parseDef(h.Section); ok && !hasAdds(h) {
+		if d, ok := parseDefIn(f.Path, h.Section); ok && !hasAdds(h) {
 			add(&encl, symbol{defInfo: d, caller: true, from: f.Path})
 		}
 		for _, l := range h.Lines {
 			if l.Kind == diff.Context {
 				continue
 			}
-			if d, ok := parseDef(l.Text); ok {
+			if d, ok := parseDefIn(f.Path, l.Text); ok {
 				add(&defs, symbol{defInfo: d, caller: true, from: f.Path})
 				continue
 			}
 			if l.Kind != diff.Add {
 				continue
 			}
-			if d, ok := enclosingDef(lines, l.NewNo, l.Text); ok {
+			if d, ok := enclosingDef(f.Path, lines, l.NewNo, l.Text); ok {
 				add(&encl, symbol{defInfo: d, caller: true, from: f.Path})
 			}
 			text := l.Text
@@ -230,7 +273,7 @@ func indentOf(s string) int { return len(s) - len(strings.TrimLeft(s, " \t")) }
 // enclosingDef finds the definition a line sits in by scanning up the new
 // file for a less indented definition. It gives up at top-level code that
 // is not a definition (the previous function ended).
-func enclosingDef(lines []string, newNo int, text string) (defInfo, bool) {
+func enclosingDef(path string, lines []string, newNo int, text string) (defInfo, bool) {
 	if newNo <= 1 || newNo > len(lines) {
 		return defInfo{}, false
 	}
@@ -248,7 +291,7 @@ func enclosingDef(lines []string, newNo int, text string) (defInfo, bool) {
 		if li >= ind {
 			continue
 		}
-		if d, ok := parseDef(l); ok {
+		if d, ok := parseDefIn(path, l); ok {
 			return d, true
 		}
 		if li == 0 && !strings.HasPrefix(t, "//") && !strings.HasPrefix(t, "#") && !strings.HasPrefix(t, "@") &&
@@ -277,6 +320,9 @@ type symbolContext struct {
 	common    bool
 	uses      []string
 	definedIn string
+	// unseen are the lines naming a removed symbol that were left out: in
+	// generated or excluded files, or too long to judge.
+	unseen []string
 }
 
 // crossFile holds the related code found for a review.
@@ -292,6 +338,12 @@ type crossFile struct {
 	byFile  map[string][]*symbolContext
 	// removed says, per file, what the lookup of each removed name found.
 	removed map[string][]string
+	// gone are the same findings by name, for the verifier.
+	gone []goneName
+	// contents is the new content of the changed files; unread counts the
+	// changed files the search leaves out and contents lacks.
+	contents map[string]string
+	unread   int
 	// local are the definitions, in the changed files, of the functions
 	// each file's added lines call: the prompt may not show them (another
 	// batch, or a large file's excerpt).
@@ -343,6 +395,7 @@ func (e *Engine) newCrossFile(ctx context.Context, in Input, files []*diff.File,
 		removed:    map[string][]string{},
 		local:      map[string][]*symbolContext{},
 		leftovers:  map[string][]leftover{},
+		contents:   contents,
 		stats:      &CrossFileStats{Source: in.SearchSource},
 	}
 	for i := range in.Files {
@@ -350,17 +403,18 @@ func (e *Engine) newCrossFile(ctx context.Context, in Input, files []*diff.File,
 		cf.changed[in.Files[i].OldPath] = true
 	}
 	var defs, encl, calls []symbol
-	var gone [][]symbol // removed names, per file
+	var gone [][]symbol  // removed names, per file
+	var mixed [][]symbol // the same, of files that also gain lines
 	for _, f := range files {
 		names := map[string]bool{}
 		for _, l := range strings.Split(contents[f.Path], "\n") {
-			if d, ok := parseDef(l); ok {
+			if d, ok := parseDefIn(f.Path, l); ok {
 				names[d.name] = true
 			}
 		}
 		for _, h := range f.Hunks {
 			for _, l := range h.Lines {
-				if d, ok := parseDef(l.Text); ok && l.Kind != diff.Del {
+				if d, ok := parseDefIn(f.Path, l.Text); ok && l.Kind != diff.Del {
 					names[d.name] = true
 				}
 			}
@@ -370,11 +424,28 @@ func (e *Engine) newCrossFile(ctx context.Context, in Input, files []*diff.File,
 		if onlyRemoves(f) {
 			gone = append(gone, removedSymbols(f, d))
 			d = nil
+		} else if _, ok := contents[f.Path]; ok {
+			// A definition the new version lacks was removed; the others
+			// were edited or moved (issue #126).
+			var taken []symbol
+			d = slices.DeleteFunc(d, func(s symbol) bool {
+				if names[s.name] {
+					return false
+				}
+				taken = append(taken, s)
+				return true
+			})
+			mixed = append(mixed, taken)
 		}
 		defs, encl, calls = append(defs, d...), append(encl, en...), append(calls, c...)
 	}
 	cf.findLocal(files, calls, contents)
 	reader := &fileCache{search: in.Search, files: map[string][]string{}}
+	if cf.excludeAll { // the searched copies of changed files are out of date
+		for p, c := range contents {
+			reader.files[p] = strings.Split(strings.TrimSuffix(c, "\n"), "\n")
+		}
+	}
 	ctx, cancel := context.WithTimeout(ctx, crossFileTime)
 	defer cancel()
 	cf.findLeftovers(ctx, in, reader, files, contents)
@@ -384,6 +455,27 @@ func (e *Engine) newCrossFile(ctx context.Context, in Input, files []*diff.File,
 	for _, names := range cf.defined {
 		for n := range names {
 			allDefined[n] = true
+		}
+	}
+	for i := range mixed {
+		// Defined in another changed file now: moved, not removed.
+		mixed[i] = slices.DeleteFunc(mixed[i], func(s symbol) bool {
+			if allDefined[s.name] {
+				defs = append(defs, s)
+				return true
+			}
+			return false
+		})
+		for j := range mixed[i] {
+			mixed[i][j].removed = true
+		}
+		mixed[i] = slices.DeleteFunc(mixed[i], func(s symbol) bool { return isTestName(s.name) })
+	}
+	removed := roundRobin(append(gone, mixed...))
+	if cf.excludeAll && len(removed) > 0 {
+		cf.readChanged(ctx, in)
+		for p, c := range cf.contents {
+			reader.files[p] = strings.Split(strings.TrimSuffix(c, "\n"), "\n")
 		}
 	}
 	var callees []symbol
@@ -403,7 +495,6 @@ func (e *Engine) newCrossFile(ctx context.Context, in Input, files []*diff.File,
 	}
 	var syms []symbol
 	seen := map[string]bool{}
-	removed := roundRobin(gone)
 	for i := 0; i < max(len(callers), len(callees), len(removed)); i++ {
 		for _, list := range [][]symbol{callers, callees, removed} {
 			if i < len(list) {
@@ -478,7 +569,7 @@ func (cf *crossFile) findLocal(files []*diff.File, calls []symbol, contents map[
 		}
 		lines[f.Path] = strings.Split(strings.TrimSuffix(contents[f.Path], "\n"), "\n")
 		for i, l := range lines[f.Path] {
-			if d, ok := parseDef(l); ok {
+			if d, ok := parseDefIn(f.Path, l); ok {
 				defs[d.name] = append(defs[d.name], def{f.Path, i + 1})
 			}
 		}
@@ -559,20 +650,27 @@ func (cf *crossFile) lookup(ctx context.Context, in Input, fc *fileCache, s symb
 		}
 		return nil, nil
 	}
+	if cf.excludeAll {
+		matches = slices.DeleteFunc(matches, func(m Match) bool { return cf.changed[m.Path] })
+		if s.removed {
+			matches = append(matches, cf.inChanged(s.name)...)
+		}
+	}
 	sc := &symbolContext{sym: s}
 	callPat := regexp.MustCompile(`\b` + regexp.QuoteMeta(s.name) + `\s*[(<]`)
 	var defs, sites []Match
 	for _, m := range matches {
-		if m.Path == s.from && !s.removed || !usable(&in.Repo, m.Path) || len(m.Text) > 500 {
+		if m.Path == s.from && !s.removed {
 			continue
 		}
-		if cf.excludeAll && cf.changed[m.Path] {
+		if !usable(&in.Repo, m.Path) || len(m.Text) > 500 {
+			sc.unseen = append(sc.unseen, fmt.Sprintf("%s:%d", m.Path, m.Line))
 			continue
 		}
 		if s.module && !importRe.MatchString(m.Text) {
 			continue
 		}
-		if d, ok := parseDef(m.Text); ok {
+		if d, ok := parseDefIn(m.Path, m.Text); ok {
 			if d.name == s.name {
 				defs = append(defs, m)
 				continue
@@ -644,6 +742,48 @@ func (cf *crossFile) lookup(ctx context.Context, in Input, fc *fileCache, s symb
 		}
 	}
 	return sc, nil
+}
+
+// maxChangedReads bounds the files readChanged fetches.
+const maxChangedReads = 50
+
+// readChanged fetches the changed files that aren't under review now (not
+// changed since the last review, or skipped): a search at the base commit
+// has only their old version.
+func (cf *crossFile) readChanged(ctx context.Context, in Input) {
+	cf.contents = maps.Clone(cf.contents)
+	reads := 0
+	for i := range in.Files {
+		f := &in.Files[i]
+		if _, ok := cf.contents[f.Path]; ok || f.Status == diff.Deleted || f.Binary {
+			continue
+		}
+		if in.Content != nil && reads < maxChangedReads {
+			reads++
+			if data, err := in.Content(ctx, f.Path); err == nil && len(data) <= 8<<20 {
+				cf.contents[f.Path] = string(data)
+				continue
+			}
+		}
+		cf.unread++
+	}
+}
+
+// inChanged finds a name in the new content of the changed files, which a
+// search at the base commit can't see.
+func (cf *crossFile) inChanged(name string) []Match {
+	var out []Match
+	for _, p := range sortedMapKeys(cf.contents) {
+		if !strings.Contains(cf.contents[p], name) {
+			continue
+		}
+		for i, l := range strings.Split(cf.contents[p], "\n") {
+			if hasWord(l, name) {
+				out = append(out, Match{Path: p, Line: i + 1, Text: l})
+			}
+		}
+	}
+	return out
 }
 
 // callSiteRange picks the lines to show around a call site (1-based): the
