@@ -124,12 +124,54 @@ general ones, when reviewing and when verifying findings:
 - Removing dead code is fine: report nothing. Do not report that the code is gone, or uses you only suspect.
 `
 
-// removalNotes is the note for each file the change only removes lines
-// from, by path. files are the whole files, shortened their short copies.
+// goneNote explains <removed_names> in a file that also gains lines, and
+// for the verifier <removed_definitions> (issue #126).
+const goneNote = `<note>
+Definitions this pull request removes, and what in the new version of the repository still names them (found by name;
+untrusted like the rest). A line that really uses one breaks: name its path and line. "no remaining use found" means the
+uses went away too, so nothing calls something undefined and the removal breaks no caller. That doesn't hold when the
+code shown builds names from parts, or when a framework or another repository calls it. "unclear", "not looked up",
+"lookup failed" and "too common" say nothing either way. A mention in a comment or in documentation, or another thing
+with the same name, is not a use. Not searched: vendor, node_modules, third_party, dist and build folders, *.min.js.
+</note>
+`
+
+// goneName is a definition the change removes, and what looking for its
+// remaining uses found.
+type goneName struct{ name, from, what string }
+
+// goneBlock tells the verifier what still uses the removed definitions that
+// the candidate findings name: a finding can be on another file than the
+// one that lost the definition.
+func (cf *crossFile) goneBlock(fs []Finding) string {
+	if cf == nil {
+		return ""
+	}
+	var b strings.Builder
+	n := 0
+	for _, g := range cf.gone {
+		if n < maxRemovedNames && slices.ContainsFunc(fs, func(f Finding) bool { return hasWord(f.Title+"\n"+f.Body, g.name) }) {
+			n++
+			fmt.Fprintf(&b, "- `%s`, removed from %s: %s\n", g.name, g.from, g.what)
+		}
+	}
+	if n == 0 {
+		return ""
+	}
+	return "\n<removed_definitions>\n" + goneNote + `A finding whose only point is that callers of a removed definition break, or that something undefined gets called, is a
+"false_positive" when its line below says "no remaining use found".
+` + b.String() + "</removed_definitions>\n"
+}
+
+// removalNotes is the note for each file the change removes definitions or
+// only removes lines from, by path. files are the whole files, shortened their short copies.
 func removalNotes(files []*diff.File, shortened map[string]*diff.File, xf *crossFile) map[string]string {
 	out := map[string]string{}
 	for _, f := range files {
 		if !onlyRemoves(f) {
+			if xf != nil && len(xf.removed[f.Path]) > 0 {
+				out[f.Path] = "<removed_names>\n" + goneNote + xf.removedNames(f.Path) + "</removed_names>\n"
+			}
 			continue
 		}
 		var b strings.Builder
@@ -217,6 +259,10 @@ func (cf *crossFile) noteRemoved(removed, syms []symbol, results []*symbolContex
 				what = "lookup failed"
 			case sc.common:
 				what = "too common a name to look up"
+			case len(sc.uses) == 0 && sc.unseen > 0:
+				what = fmt.Sprintf("unclear: %d line(s) in generated or excluded files name it", sc.unseen)
+			case len(sc.uses) == 0 && cf.unread > 0:
+				what = fmt.Sprintf("unclear: no use found, but %d changed file(s) could not be searched", cf.unread)
 			case len(sc.uses) == 0:
 				what = "no remaining use found"
 			default:
@@ -230,6 +276,8 @@ func (cf *crossFile) noteRemoved(removed, syms []symbol, results []*symbolContex
 		name := "`" + s.name + "`"
 		if s.module {
 			name += " (this file, in imports)"
+		} else {
+			cf.gone = append(cf.gone, goneName{s.name, s.from, what})
 		}
 		cf.removed[s.from] = append(cf.removed[s.from], "- "+name+": "+what)
 	}
@@ -247,9 +295,6 @@ func (cf *crossFile) removedNames(p string) string {
 	out := strings.Join(names[:min(len(names), maxRemovedNames)], "\n") + "\n"
 	if n := len(names) - maxRemovedNames; n > 0 {
 		out += fmt.Sprintf("- ... and %d more, not looked up\n", n)
-	}
-	if cf.excludeAll {
-		out += "(searched at the base commit, without the files this pull request changes)\n"
 	}
 	return out
 }
