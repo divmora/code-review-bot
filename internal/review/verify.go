@@ -50,6 +50,12 @@ file changed in this pull request adds it: check <pr_evidence>, <changed_files> 
 confirming one. If the
 other file is not shown and its summary suggests it may add it, verdict "question".
 
+A finding can put its harm in other code or at a later time ("the next run skips it", "this counts as successful", "the
+watermark advances"). Find the code that reads the state in question, in the files shown and in <state_readers>, and
+check it for a guard before you confirm. When it rejects this state, the harm can't happen: "false_positive". When it
+doesn't, "confirmed": name its path and line in the reason. When the harm depends on such a reader and none is shown,
+verdict "question". This doesn't apply to harm that the code shown already proves.
+
 preexisting: answer it for every finding. Some come with an <earlier_code> block: lines this pull request removes, here or
 in another file, that the finding's lines replace. True when those lines had the same problem with the same effect, so
 that the change only touched it in passing (moved, renamed, reformatted, or edited another part of the lines). This says
@@ -226,7 +232,7 @@ func (e *Engine) verify(ctx context.Context, res *Result, in Input, byPath map[s
 	}
 	ask := func(candidates []int) (out verifyOutput, usage llm.Usage, partial string, err error) {
 		if sh != nil {
-			return e.verifyShared(ctx, res, in, byPath, xf, sh, findings, candidates)
+			return e.verifyShared(ctx, res, in, byPath, contents, xf, sh, findings, candidates)
 		}
 		out, usage, err = e.verifyPerStep(ctx, res, in, byPath, contents, notes, xf, findings, candidates, verifier)
 		return out, usage, "", err
@@ -390,6 +396,7 @@ func (e *Engine) verifyPerStep(ctx context.Context, res *Result, in Input, byPat
 	extra += fileUseBlock(ctx, in, cands)
 	extra += unknownNamesBlock(ctx, in, cands)
 	extra += xf.goneBlock(cands)
+	extra += stateBlock(ctx, in, cands, all, contents, max(8000, (budget-b.Len()-len(extra))/4))
 	// Related code from other files can confirm a finding (a caller left
 	// behind) or disprove it (the callee already handles the case).
 	b.WriteString(xf.block(sent, vis, (budget-b.Len()-len(extra))/4))
