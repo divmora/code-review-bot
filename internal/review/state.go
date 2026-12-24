@@ -464,16 +464,27 @@ func pickReaders(rs []stateReader) []stateReader {
 		}
 		return false
 	}
-	bare := 0
-	for bare < 2 && take(rs, true) {
-		bare++
-	}
-	for more := true; more && len(out) < maxStateReaders; {
-		more = take(rs, false)
-		if len(out) < maxStateReaders {
-			more = take(plain, false) || more
+	fill := func(limit int) {
+		for more := true; more && len(out) < limit; {
+			more = take(rs, false)
+			if len(out) < limit {
+				more = take(plain, false) || more
+			}
 		}
 	}
+	// The places of the code that names no field are kept free, but given
+	// last: such code must not use up its file's share before a function
+	// that tests the field.
+	bare := 0
+	for _, r := range rs {
+		if r.fit == 1 && bare < 2 {
+			bare++
+		}
+	}
+	fill(maxStateReaders - bare)
+	for ; bare > 0 && take(rs, true); bare-- {
+	}
+	fill(maxStateReaders)
 	sort.SliceStable(out, func(i, j int) bool { return out[i].better(out[j]) })
 	return out
 }

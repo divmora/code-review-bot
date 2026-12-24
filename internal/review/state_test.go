@@ -179,6 +179,22 @@ func TestPickReaders(t *testing.T) {
 	}
 }
 
+// Code that names no field doesn't use up its file's places before the
+// functions that test the field, but gets one when there is room.
+func TestPickReadersBareLast(t *testing.T) {
+	got := pickReaders([]stateReader{
+		{path: "a.php", from: 1, fit: 1}, {path: "a.php", from: 2, fit: 1},
+		{path: "a.php", from: 3}, {path: "a.php", from: 4, rank: 1}, {path: "a.php", from: 5, rank: 2},
+	})
+	if len(got) != 3 || got[0].from != 3 || got[1].from != 4 || got[2].from != 5 {
+		t.Errorf("%+v", got)
+	}
+	got = pickReaders([]stateReader{{path: "a.php", from: 1, fit: 1}, {path: "a.php", from: 2}})
+	if len(got) != 2 {
+		t.Errorf("%+v", got)
+	}
+}
+
 // The class of a constant is what the state is about.
 func TestStateSubjects(t *testing.T) {
 	var w writtenState
