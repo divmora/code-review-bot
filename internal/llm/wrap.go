@@ -60,6 +60,9 @@ func (r *retrying) StructuredMode() string { return StructuredMode(r.Client) }
 // CachesPrompts forwards to the wrapped client.
 func (r *retrying) CachesPrompts() bool { return CachesPrompts(r.Client) }
 
+// SchemaOutsidePrompt forwards to the wrapped client.
+func (r *retrying) SchemaOutsidePrompt() bool { return SchemaOutsidePrompt(r.Client) }
+
 type fallback struct {
 	clients []Client
 	logger  *slog.Logger
@@ -70,6 +73,9 @@ func (f *fallback) StructuredMode() string { return StructuredMode(f.clients[0])
 
 // CachesPrompts reports the primary model's caching.
 func (f *fallback) CachesPrompts() bool { return CachesPrompts(f.clients[0]) }
+
+// SchemaOutsidePrompt reports the primary model's way.
+func (f *fallback) SchemaOutsidePrompt() bool { return SchemaOutsidePrompt(f.clients[0]) }
 
 func (f *fallback) Name() string {
 	names := make([]string, len(f.clients))
@@ -101,6 +107,10 @@ func (f *fallback) Complete(ctx context.Context, req Request) (*Response, error)
 // JSON, ```json fenced blocks, and JSON surrounded by prose.
 func ExtractJSON(text string) (json.RawMessage, error) {
 	t := strings.TrimSpace(text)
+	// All of it is the object: a code fence inside is part of a value.
+	if strings.HasPrefix(t, "{") && json.Valid([]byte(t)) {
+		return json.RawMessage(t), nil
+	}
 	if i := strings.Index(t, "```"); i >= 0 {
 		rest := t[i+3:]
 		if nl := strings.IndexByte(rest, '\n'); nl >= 0 {

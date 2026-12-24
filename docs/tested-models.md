@@ -16,7 +16,8 @@ diffs with known bugs and clean diffs, and reports per model:
   (review batches that errored).
 
 For Bedrock, the structured-output column shows whether **forced tool use** works for the model
-family: the client starts with a forced tool call and, if the model rejects it, falls back to
+family (Claude starts with Bedrock's own JSON schema output, `json_schema`, instead): the client
+starts with a forced tool call and, if the model rejects it, falls back to
 the schema in the prompt for the rest of the run. `forced_tool` means it worked; `prompt` means
 the model rejected it.
 
@@ -44,6 +45,20 @@ Rows are sorted by F1. `0.17.0 + #109` is the code after 0.17.0 with pull reques
    about 115,000 output tokens over the 57 reviews, are not in the token count.
 2. Run in us-east-1. All the others ran in ap-south-1 (Mumbai).
 
+### Claude on Bedrock
+
+Run on 2026-12-24 with the 24 cases bundled by then (18 known bugs, 7 clean diffs), once each. Another
+set of cases and fewer runs than above, so don't compare the two tables closely.
+
+| Model | Structured output | Recall | Precision | F1 | False positives on clean diffs | Tokens in/out per case | Median time per case | JSON failures | Partial runs | Cases × runs | Version | Date |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `bedrock:in.anthropic.claude-sonnet-5-6` (`reasoning_effort: low`) | json_schema | 100% (18/18) | 95% | 0.97 | 0 in 7 runs | 7.3k / 745 | 5.1s | 0 | 0 | 24 × 1 | 0.24.0 + #135 | 2026-12-24 |
+| `bedrock:in.anthropic.claude-haiku-5-5` (`reasoning_effort: low`) | json_schema | 100% (18/18) | 82% | 0.90 | 0 in 7 runs | 7.3k / 785 | 4.4s | 0 | 0 | 24 × 1 | 0.24.0 + #135 | 2026-12-24 |
+
+At the Mumbai prices of that day ($2.20 / $11.00 and $0.11 / $0.55 per million input / output tokens)
+a case cost about $0.015 with Sonnet 5.6 and $0.0008 with Haiku 5.5. Both need an AWS Marketplace
+subscription.
+
 ### How to read these results
 
 - **Small benchmark.** 14 cases with 15 known bugs and 5 clean diffs, three runs each. Treat a gap of
@@ -55,8 +70,8 @@ Rows are sorted by F1. `0.17.0 + #109` is the code after 0.17.0 with pull reques
   and as a false positive. This happened to both Kimi rows, DeepSeek and Qwen3 Coder Next.
 - **Some false positives have a point.** Both Kimi rows were marked down for an integer overflow in the
   pagination case that looks real but is not on the benchmark's list.
-- **Which models are here.** Only Bedrock models that were active, needed no AWS Marketplace
-  subscription and answered from our account. Claude and the newer GPT models were not tested.
+- **Which models are here.** In the first table, only Bedrock models that were active, needed no AWS Marketplace
+  subscription and answered from our account. The newer GPT models were not tested.
   Nemotron Super 3 was tried, but every request timed out. gpt-oss-120b was not available to our
   account.
 

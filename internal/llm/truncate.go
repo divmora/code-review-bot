@@ -83,6 +83,9 @@ func (l *longer) StructuredMode() string { return StructuredMode(l.Client) }
 // CachesPrompts forwards to the wrapped client.
 func (l *longer) CachesPrompts() bool { return CachesPrompts(l.Client) }
 
+// SchemaOutsidePrompt forwards to the wrapped client.
+func (l *longer) SchemaOutsidePrompt() bool { return SchemaOutsidePrompt(l.Client) }
+
 func (l *longer) Complete(ctx context.Context, req Request) (*Response, error) {
 	resp, err := l.Client.Complete(ctx, req)
 	limit := effectiveMax(req, l.defaultMax)

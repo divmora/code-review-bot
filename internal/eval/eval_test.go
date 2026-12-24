@@ -249,8 +249,9 @@ func TestRunScoresModels(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := rep.Models[0]
-	// Every expected issue but the one in the failed case is found.
-	if m.Expected != expected || m.Found != expected-1 || m.FailedRuns != 1 || m.JSONFailures != 1 {
+	// Every expected issue but the one in the failed case is found. That one
+	// was asked twice (issue #134).
+	if m.Expected != expected || m.Found != expected-1 || m.FailedRuns != 1 || m.JSONFailures != 2 {
 		t.Fatalf("model %+v", m)
 	}
 	if m.FalsePositives != 1 || m.CleanFalsePositives != 1 || m.CleanRuns != 7 {

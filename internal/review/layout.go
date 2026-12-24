@@ -2,7 +2,6 @@ package review
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -186,13 +185,11 @@ func (e *Engine) verifyShared(ctx context.Context, res *Result, in Input, byPath
 			} else {
 				t.WriteString("</candidate_findings>\n\nVerify each candidate finding by its number. Return an empty missed array.")
 			}
-			resp, err := complete(ctx, e.LLM, sh.label("verification", g), sh.request(sh.prefixes[g], t.String(), verifySchema))
-			if err != nil {
-				results[g].err = err
-				return
+			resp, err := completeJSON(ctx, e.LLM, sh.label("verification", g), sh.request(sh.prefixes[g], t.String(), verifySchema), &results[g].out)
+			results[g].err = err
+			if resp != nil {
+				results[g].usage = resp.Usage
 			}
-			results[g].usage = resp.Usage
-			results[g].err = json.Unmarshal(resp.JSON, &results[g].out)
 		}(g, ns)
 	}
 	wg.Wait()

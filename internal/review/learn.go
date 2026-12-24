@@ -2,7 +2,6 @@ package review
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -74,18 +73,19 @@ func Learn(ctx context.Context, c llm.Client, in LearnInput) (LearnOutput, llm.U
 		}
 		b.WriteString("</existing_learnings>\n")
 	}
-	resp, err := c.Complete(ctx, llm.Request{
+	var out LearnOutput
+	resp, err := completeJSON(ctx, c, "learning", llm.Request{
 		System:    learnSystem,
 		Messages:  []llm.Message{{Role: llm.User, Content: b.String()}},
 		Schema:    learnSchema,
 		MaxTokens: 1024,
-	})
+	}, &out)
 	if err != nil {
-		return LearnOutput{}, llm.Usage{}, err
-	}
-	var out LearnOutput
-	if err := json.Unmarshal(resp.JSON, &out); err != nil {
-		return LearnOutput{}, resp.Usage, fmt.Errorf("parse learning: %w", err)
+		var usage llm.Usage
+		if resp != nil {
+			usage = resp.Usage
+		}
+		return LearnOutput{}, usage, fmt.Errorf("learning: %w", err)
 	}
 	out.Text = trimTo(strings.TrimSpace(out.Text), config.MaxLearningText)
 	out.Path = strings.TrimSpace(out.Path)

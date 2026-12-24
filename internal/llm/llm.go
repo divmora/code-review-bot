@@ -145,8 +145,8 @@ type Client interface {
 // StructuredReporter is implemented by clients that can tell how they ask
 // for JSON output: "json_schema", "json_object", "forced_tool" or
 // "prompt" (schema in the prompt, JSON parsed from the text). Bedrock
-// starts with forced_tool and switches to prompt when a model rejects it,
-// so the answer can change after the first request.
+// starts with json_schema (Claude) or forced_tool and switches when a model
+// rejects it, so the answer can change after the first request.
 type StructuredReporter interface {
 	StructuredMode() string
 }
@@ -157,6 +157,21 @@ func StructuredMode(c Client) string {
 		return r.StructuredMode()
 	}
 	return ""
+}
+
+// SchemaReporter is implemented by clients that send the schema apart from
+// the prompt and whose model starts a new prompt cache when it changes
+// (Claude on Bedrock). Steps with different schemas then can't share a
+// prompt prefix, and a schema in the prompt gives up the provider's check.
+type SchemaReporter interface {
+	SchemaOutsidePrompt() bool
+}
+
+// SchemaOutsidePrompt reports whether c is such a client; false when it
+// cannot tell.
+func SchemaOutsidePrompt(c Client) bool {
+	r, ok := c.(SchemaReporter)
+	return ok && r.SchemaOutsidePrompt()
 }
 
 // PromptCacher is implemented by clients that know whether their model

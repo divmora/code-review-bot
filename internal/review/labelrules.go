@@ -2,7 +2,6 @@ package review
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -214,23 +213,19 @@ func labelRulesPrompt(rules []config.LabelRule) string {
 // and keeps the valid part of the first answer.
 func (e *Engine) askLabels(ctx context.Context, system, prompt string, cands []labelCandidate, li *LabelInput, lc config.Labels, lr *LabelResult) (usage llm.Usage, warning, err error) {
 	ask := func(step, content string) ([]LabelPick, error) {
-		resp, err := complete(ctx, e.LLM, step, llm.Request{
+		var out struct {
+			Labels []LabelPick `json:"labels"`
+		}
+		resp, err := completeJSON(ctx, e.LLM, step, llm.Request{
 			System:    system,
 			Messages:  []llm.Message{{Role: llm.User, Content: content}},
 			Schema:    labelSchema,
 			MaxTokens: 1024,
-		})
-		if err != nil {
-			return nil, err
+		}, &out)
+		if resp != nil {
+			usage = usage.Add(resp.Usage)
 		}
-		usage = usage.Add(resp.Usage)
-		var out struct {
-			Labels []LabelPick `json:"labels"`
-		}
-		if err := json.Unmarshal(resp.JSON, &out); err != nil {
-			return nil, err
-		}
-		return out.Labels, nil
+		return out.Labels, err
 	}
 	picked, err := ask("labels", prompt)
 	if err != nil {

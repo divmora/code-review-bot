@@ -53,6 +53,7 @@ models:
   #   max_tokens_cap: 16384   # a call cut off at max_tokens is retried with twice the limit, up to this
   #   prompt_cache: auto      # off | system | auto: cache only the system prompt and tool schema (Bedrock; auto = Nova and Claude only)
   #   reasoning_effort: low   # none | low | medium | high | xhigh | max (reasoning models; empty = provider default)
+  #   service_tier: flex      # default | priority | flex | reserved (Bedrock; not every model has every tier)
   #   request_fields: {top_k: 40}   # extra provider fields (Bedrock additionalModelRequestFields / OpenAI body)
   #   headers: {X-Team: platform}
 

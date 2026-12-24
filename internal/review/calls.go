@@ -112,7 +112,7 @@ func StepUsages(calls []LLMCall) []StepUsage {
 	var out []StepUsage
 	idx := map[string]int{}
 	for _, c := range calls {
-		kind := c.Step
+		kind := strings.TrimSuffix(c.Step, againSuffix)
 		if strings.HasPrefix(kind, "review ") {
 			kind = "review"
 		}

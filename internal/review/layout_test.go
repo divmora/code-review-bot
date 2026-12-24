@@ -232,3 +232,30 @@ func TestBatchFor(t *testing.T) {
 		}
 	}
 }
+
+// schemaFake caches prompts, but takes its JSON schema apart from them.
+type schemaFake struct{ cachingFake }
+
+func (f *schemaFake) SchemaOutsidePrompt() bool { return true }
+
+// Claude on Bedrock gets the schema apart from the prompt, which needs the
+// per-step layout; "shared" still puts it in the prompt.
+func TestSchemaOutsidePromptLayout(t *testing.T) {
+	for layout, want := range map[string]string{"auto": "per_step", "shared": "shared"} {
+		fake := &schemaFake{cachingFake{caches: true}}
+		lim := limits()
+		lim.PromptLayout = layout
+		res, err := (&Engine{LLM: fake, Limits: lim, Logger: quiet}).Run(context.Background(), Input{Files: twoFiles(t), Repo: defaults()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.PromptLayout != want {
+			t.Errorf("%s: layout = %q, want %q", layout, res.PromptLayout, want)
+		}
+		for _, r := range fake.bySchema(reviewSchema) {
+			if r.SchemaInPrompt != (want == "shared") {
+				t.Errorf("%s: schema in prompt = %v", layout, r.SchemaInPrompt)
+			}
+		}
+	}
+}
