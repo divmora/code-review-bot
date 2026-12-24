@@ -56,6 +56,11 @@ func TestFileUseForTheVerifier(t *testing.T) {
 	if got := fileUse(context.Background(), Input{Search: search}, "database/migrations/2026_01_01_add_role.php"); !strings.Contains(got, "count it as used") {
 		t.Errorf("a file loaded by folder: %s", got)
 	}
+	for _, p := range []string{"internal/billing/refund_handler.go", "app/models/user_profile.rb", "src/main/java/app/RefundListener.java", "infra/main_network.tf"} {
+		if got := fileUse(context.Background(), Input{Search: search}, p); !strings.Contains(got, "count it as used") {
+			t.Errorf("%s is loaded without its name: %s", p, got)
+		}
+	}
 	if got := fileUse(context.Background(), Input{Search: search}, "src/db.js"); got != "" {
 		t.Errorf("a name too short to look up proves nothing: %s", got)
 	}
