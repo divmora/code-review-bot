@@ -144,6 +144,12 @@ func formatRejected(msg string) bool {
 	return false
 }
 
+// effortRejected reports a validation message about the effort. Haiku 5.5
+// only names the value: "unknown variant `xhigh`, expected one of ...".
+func effortRejected(msg, effort string) bool {
+	return strings.Contains(msg, "effort") || strings.Contains(msg, "unknown variant `"+effort+"`")
+}
+
 // tierRejected reports a validation message about the service tier.
 func tierRejected(msg string) bool {
 	return strings.Contains(msg, "service tier") || strings.Contains(msg, "service_tier") || strings.Contains(msg, "servicetier")

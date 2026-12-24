@@ -147,13 +147,13 @@ func TestClaudeOnBedrockRejections(t *testing.T) {
 		}},
 		{"no effort at all", func(b map[string]any) string {
 			if at(b, "outputConfig", "effort") != nil || at(b, "additionalModelRequestFields", "output_config") != nil {
-				return "This model does not support the effort parameter."
+				return "The model returned the following errors: unknown variant `high`, expected one of `low`, `medium`"
 			}
 			return ""
 		}, 3, "json_schema", func(b map[string]any) bool { return b["additionalModelRequestFields"] == nil }},
 		{"no flex", func(b map[string]any) string {
 			if b["serviceTier"] != nil {
-				return "The service tier flex is not supported for this model"
+				return "The provided service tier is not supported for this model."
 			}
 			return ""
 		}, 2, "json_schema", func(b map[string]any) bool { return at(b, "outputConfig", "effort") == "high" }},
@@ -162,7 +162,7 @@ func TestClaudeOnBedrockRejections(t *testing.T) {
 				return "This model doesn't support the outputConfig.textFormat field"
 			}
 			if b["toolConfig"] != nil {
-				return `tool_choice: type "tool" and "any" are not supported for this model.`
+				return `The model returned the following errors: tool_choice: type "tool" and "any" are not supported for this model.`
 			}
 			return ""
 		}, 3, "prompt", func(b map[string]any) bool {
@@ -213,7 +213,7 @@ func TestClaudeEffort(t *testing.T) {
 func TestClaudeSchemaUnmet(t *testing.T) {
 	var calls []map[string]any
 	srv := claudeServer(t, &calls, func(map[string]any) claudeAnswer {
-		return claudeAnswer{reject: "The response could not be completed to match the schema."}
+		return claudeAnswer{reject: "The model returned the following errors: output_config.format: the response could not be completed to match the schema"}
 	})
 	c := newClaude(t, srv.URL, nil)
 	if _, err := c.Complete(context.Background(), claudeReq); !errors.Is(err, ErrNoJSON) || len(calls) != 1 || StructuredMode(c) != "json_schema" {

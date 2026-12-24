@@ -128,7 +128,7 @@ func (c *bedrockClient) Complete(ctx context.Context, req Request) (*Response, e
 		case tier != "" && tierRejected(msg):
 			c.noTier.Store(true)
 			c.log.Warn("bedrock: the model does not take this service_tier; using the default tier", "model", c.cfg.Model, "service_tier", tier, "error", err)
-		case isClaude(c.cfg.Model) && c.cfg.claudeEffort() != "" && effort < effortOff && strings.Contains(msg, "effort"):
+		case isClaude(c.cfg.Model) && c.cfg.claudeEffort() != "" && effort < effortOff && effortRejected(msg, c.cfg.claudeEffort()):
 			if c.effortMode.CompareAndSwap(effort, effort+1) && effort+1 == effortOff {
 				c.log.Warn("bedrock: the model does not take reasoning_effort; using its default", "model", c.cfg.Model, "error", err)
 			}
