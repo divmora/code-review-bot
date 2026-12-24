@@ -3,6 +3,7 @@ package review
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -122,6 +123,102 @@ func TestStateReadersForLaterEffects(t *testing.T) {
 	}
 }
 
+// Among files with a field of the same name, the one about the same model is
+// shown, also when the bug is that it never checks the field.
+func TestStateReadersOfTheSameModel(t *testing.T) {
+	job := "<?php\nclass Notify {\n    public function handle() {\n        CallLog::create([\n            'status' => 'failed',\n            'send_status' => 0,\n        ]);\n    }\n}\n"
+	repo := MapSearch{
+		"app/Pick.php":                        []byte("<?php\nclass Pick {\n    public function due() {\n        return User::whereNotIn('id', CallLog::pluck('user_id'))->get();\n    }\n}\n"),
+		"database/migrations/1_call_logs.php": []byte("<?php\nif (x) {\n$t->integer('send_status');\n}\n"),
+	}
+	for i := range 9 {
+		repo[fmt.Sprintf("app/A%d.php", i)] = []byte("<?php\nclass Other {\n    public function x() {\n        if ($mail->send_status > 0) { return 1; }\n    }\n}\n")
+	}
+	f := fileOf(t, "app/Notify.php", diff.Added, added("app/Notify.php", job))
+	in := Input{Repo: defaults(), Search: repo, Files: []diff.File{f}}
+	got := stateBlock(context.Background(), in, []Finding{{Path: "app/Notify.php", StartLine: 5, EndLine: 5, Body: "The next run never retries this user."}},
+		[]*diff.File{&f}, map[string]string{"app/Notify.php": job}, 9000)
+	if i, j := strings.Index(got, "app/Pick.php"), strings.Index(got, "app/A0.php"); i < 0 || j < i || strings.Contains(got, "migrations/") {
+		t.Error(got)
+	}
+}
+
+// The query names the short field and the table on different lines.
+func TestStateReadersInSQL(t *testing.T) {
+	send := "package sms\n\nfunc markSent(id int) {\n\tdb.Exec(`UPDATE sms_outbox SET status = $1`, db.StatusSent)\n}\n"
+	repo := MapSearch{
+		"store/due.go":  []byte("package store\n\nfunc due(limit int) {\n\trows := db.Query(`\n\t\tSELECT id\n\t\tFROM sms_outbox\n\t\tWHERE status = $1\n\t\tLIMIT $2`, st, limit)\n}\n"),
+		"store/user.go": []byte("package store\n\nfunc users() {\n\tif u.status == 1 {\n\t}\n}\n"),
+	}
+	f := fileOf(t, "sms/send.go", diff.Added, added("sms/send.go", send))
+	in := Input{Repo: defaults(), Search: repo, Files: []diff.File{f}}
+	got := stateBlock(context.Background(), in, []Finding{{Path: "sms/send.go", StartLine: 4, EndLine: 4, Body: "The next run sends it again."}},
+		[]*diff.File{&f}, map[string]string{"sms/send.go": send}, 9000)
+	if !strings.Contains(got, "WHERE status = $1") || strings.Contains(got, "store/user.go") {
+		t.Error(got)
+	}
+}
+
+// One large file doesn't take every place, and the reader that tests the
+// constant that was written comes first.
+func TestPickReaders(t *testing.T) {
+	var rs []stateReader
+	for i := range 9 {
+		rs = append(rs, stateReader{path: "big.php", line: i})
+	}
+	for i := range rs {
+		rs[i].from = i
+	}
+	rs = append(rs, stateReader{path: "x.php", rank: 1, exact: true}, stateReader{path: "y.php", fit: 2}, stateReader{path: "z.php", fit: 1})
+	got := ""
+	for _, r := range pickReaders(rs) {
+		got += r.path + " "
+	}
+	if got != "x.php big.php big.php big.php z.php y.php " {
+		t.Error(got)
+	}
+}
+
+// Code that names no field doesn't use up its file's places before the
+// functions that test the field, but gets one when there is room.
+func TestPickReadersBareLast(t *testing.T) {
+	got := pickReaders([]stateReader{
+		{path: "a.php", from: 1, fit: 1}, {path: "a.php", from: 2, fit: 1},
+		{path: "a.php", from: 3}, {path: "a.php", from: 4, rank: 1}, {path: "a.php", from: 5, rank: 2},
+	})
+	if len(got) != 3 || got[0].from != 3 || got[1].from != 4 || got[2].from != 5 {
+		t.Errorf("%+v", got)
+	}
+	got = pickReaders([]stateReader{{path: "a.php", from: 1, fit: 1}, {path: "a.php", from: 2}})
+	if len(got) != 2 {
+		t.Errorf("%+v", got)
+	}
+}
+
+// The class of a constant is what the state is about.
+func TestStateSubjects(t *testing.T) {
+	var w writtenState
+	w.scan("$log->update(['status' => BillPush::FAILED]);")
+	if len(w.subjects) != 1 || w.subjects[0] != "BillPush" {
+		t.Errorf("%q", w.subjects)
+	}
+}
+
+func TestReadRank(t *testing.T) {
+	for line, want := range map[string]int{
+		"$run->status = 'done';":          2,
+		"$x = $run->error_count;":         1,
+		"'error_count' => $errors,":       1,
+		"if ($run->error_count > 0) {":    0,
+		"$q->where('error_count', 0);":    0,
+		"return $run->error_count === 0;": 0,
+	} {
+		if got := readRank(line); got != want {
+			t.Errorf("%s: %d, want %d", line, got, want)
+		}
+	}
+}
+
 func TestStateWritten(t *testing.T) {
 	for line, want := range map[string]string{
 		"$run->error_count += 1;":                     "error_count|",
@@ -133,6 +230,9 @@ func TestStateWritten(t *testing.T) {
 		"if (run.errorCount == 0) {":                  "|",
 		"$rows = load();":                             "|",
 		"// run.error_count = 1":                      "|",
+		"row.State = db.StatusSent":                   "StatusSent|State",
+		"const status = 'done';":                      "|status,done",
+		"slog.Info(\"x\", \"run_state\": run.id)":     "|",
 		"  ErrorCount: failed,":                       "ErrorCount|",
 	} {
 		var w writtenState

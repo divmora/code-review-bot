@@ -54,7 +54,15 @@ A finding can put its harm in other code or at a later time ("the next run skips
 watermark advances"). Find the code that reads the state in question, in the files shown and in <state_readers>, and
 check it for a guard before you confirm. When it rejects this state, the harm can't happen: "false_positive". When it
 doesn't, "confirmed": name its path and line in the reason. When the harm depends on such a reader and none is shown,
-verdict "question". This doesn't apply to harm that the code shown already proves.
+verdict "question": <state_readers> can be incomplete, so a reader missing there never disproves a finding. This doesn't apply to harm that the code shown already proves.
+
+A finding can depend on what a constant, an enum case or a constant list holds ("this role is locked out", "the report
+shows a wrong value for type 7"). Read its definition in the files shown and in <constants> before you confirm. When the
+definition contradicts the finding (both names are the same role, the list doesn't have that value), "false_positive".
+When the finding depends on it and the definition isn't shown, "question"; don't guess it from the name.
+The name of a list or constant, or a title in general words, doesn't show that a value which is now accepted or left out
+was meant to be: unless the description, a commit message or a comment names that very value, "question", not
+"false_positive".
 
 preexisting: answer it for every finding. Some come with an <earlier_code> block: lines this pull request removes, here or
 in another file, that the finding's lines replace. True when those lines had the same problem with the same effect, so
@@ -360,6 +368,7 @@ func (e *Engine) verifyPerStep(ctx context.Context, res *Result, in Input, byPat
 	budget := e.Limits.BatchTokens * 4
 	var sent []string
 	vis := map[string]visible{}
+	seen := map[string]bool{}
 	for _, p := range sortedKeys(files) {
 		f := byPath[p]
 		if f == nil {
@@ -374,7 +383,7 @@ func (e *Engine) verifyPerStep(ctx context.Context, res *Result, in Input, byPat
 				continue
 			}
 		}
-		b.WriteString(block)
+		b.WriteString(dropRepeatedConstants(block, seen))
 		sent = append(sent, p)
 		vis[p] = shown
 	}
@@ -396,6 +405,7 @@ func (e *Engine) verifyPerStep(ctx context.Context, res *Result, in Input, byPat
 	extra += fileUseBlock(ctx, in, cands)
 	extra += unknownNamesBlock(ctx, in, cands)
 	extra += xf.goneBlock(cands)
+	extra += constantBlock(ctx, in, cands, all, contents)
 	extra += stateBlock(ctx, in, cands, all, contents, max(8000, (budget-b.Len()-len(extra))/4))
 	// Related code from other files can confirm a finding (a caller left
 	// behind) or disprove it (the callee already handles the case).
