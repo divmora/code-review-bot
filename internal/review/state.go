@@ -21,8 +21,8 @@ import (
 
 const (
 	maxStateTerms   = 10 // fields and constants looked up per finding
-	maxReadersFile  = 2  // of them from one file
-	maxStateReaders = 5  // functions shown per finding
+	maxReadersFile  = 3  // of them from one file
+	maxStateReaders = 8  // functions shown per finding
 	maxStateGreps   = 20 // repository searches per verification call
 	maxReaderFiles  = 12 // unchanged files read per finding
 	maxReaderLines  = 60 // a longer function is shown only around the read
@@ -431,29 +431,49 @@ func stateBlock(ctx context.Context, in Input, fs []Finding, files []*diff.File,
 	return "\n<state_readers>\n" + stateNote + b.String() + "</state_readers>\n"
 }
 
-// pickReaders keeps the best readers. Code that tests the same model but
+// pickReaders keeps the best readers, in turn from two orders: with the
+// functions that name the written constant first, and without that, as a
+// status is often passed in as a value. Code that tests the same model but
 // names no field keeps up to two places: that it doesn't check the field
 // can be the very bug.
 func pickReaders(rs []stateReader) []stateReader {
-	sort.SliceStable(rs, func(i, j int) bool { return rs[i].better(rs[j]) })
-	perFile := map[string]int{}
-	rs = slices.DeleteFunc(rs, func(r stateReader) bool {
-		perFile[r.path]++
-		return perFile[r.path] > maxReadersFile
+	plain := slices.Clone(rs)
+	sort.SliceStable(plain, func(i, j int) bool {
+		a, b := plain[i], plain[j]
+		return a.fit < b.fit || a.fit == b.fit && a.rank < b.rank
 	})
-	var bare []stateReader
-	for _, r := range rs {
-		if r.fit == 1 && len(bare) < 2 {
-			bare = append(bare, r)
-		}
+	rs = slices.Clone(rs)
+	sort.SliceStable(rs, func(i, j int) bool { return rs[i].better(rs[j]) })
+
+	type place struct {
+		path string
+		from int
 	}
+	taken, perFile := map[place]bool{}, map[string]int{}
 	var out []stateReader
-	for _, r := range rs {
-		if r.fit != 1 && len(out) < maxStateReaders-len(bare) {
+	take := func(list []stateReader, bare bool) bool {
+		for _, r := range list {
+			at := place{r.path, r.from}
+			if taken[at] || perFile[r.path] == maxReadersFile || bare != (r.fit == 1) {
+				continue
+			}
+			taken[at] = true
+			perFile[r.path]++
 			out = append(out, r)
+			return true
+		}
+		return false
+	}
+	bare := 0
+	for bare < 2 && take(rs, true) {
+		bare++
+	}
+	for more := true; more && len(out) < maxStateReaders; {
+		more = take(rs, false)
+		if len(out) < maxStateReaders {
+			more = take(plain, false) || more
 		}
 	}
-	out = append(out, bare...)
 	sort.SliceStable(out, func(i, j int) bool { return out[i].better(out[j]) })
 	return out
 }

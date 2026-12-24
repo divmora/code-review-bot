@@ -166,12 +166,15 @@ func TestPickReaders(t *testing.T) {
 	for i := range 9 {
 		rs = append(rs, stateReader{path: "big.php", line: i})
 	}
-	rs = append(rs, stateReader{path: "x.php", rank: 1, exact: true}, stateReader{path: "y.php", fit: 2})
+	for i := range rs {
+		rs[i].from = i
+	}
+	rs = append(rs, stateReader{path: "x.php", rank: 1, exact: true}, stateReader{path: "y.php", fit: 2}, stateReader{path: "z.php", fit: 1})
 	got := ""
 	for _, r := range pickReaders(rs) {
 		got += r.path + " "
 	}
-	if got != "x.php big.php big.php y.php " {
+	if got != "x.php big.php big.php big.php z.php y.php " {
 		t.Error(got)
 	}
 }

@@ -60,6 +60,9 @@ A finding can depend on what a constant, an enum case or a constant list holds (
 shows a wrong value for type 7"). Read its definition in the files shown and in <constants> before you confirm. When the
 definition contradicts the finding (both names are the same role, the list doesn't have that value), "false_positive".
 When the finding depends on it and the definition isn't shown, "question"; don't guess it from the name.
+The name of a list or constant, or a title in general words, doesn't show that a value which is now accepted or left out
+was meant to be: unless the description, a commit message or a comment names that very value, "question", not
+"false_positive".
 
 preexisting: answer it for every finding. Some come with an <earlier_code> block: lines this pull request removes, here or
 in another file, that the finding's lines replace. True when those lines had the same problem with the same effect, so
