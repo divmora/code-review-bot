@@ -32,8 +32,8 @@ Not searched: vendor, node_modules, third_party, dist and build folders, *.min.j
 `
 
 var (
-	// codeNameRe finds identifiers; group 2 is set when one is called.
-	codeNameRe = regexp.MustCompile(`([A-Za-z_]\w*)(\()?`)
+	// codeNameRe finds words; group 2 is set when one is called.
+	codeNameRe = regexp.MustCompile(`(\w+)(\()?`)
 	// proseCodeRe finds code outside backticks: Owner::member, a->b, name().
 	proseCodeRe = regexp.MustCompile(`[A-Za-z_][\w\\]*(?:(?:::|->)\$?[A-Za-z_]\w*)+(?:\(\))?|\b[A-Za-z_]\w*\(\)`)
 	// innerCapRe matches camelCase and PascalCase names of two words or more.
@@ -61,7 +61,7 @@ func codeNames(f Finding) []string {
 			name, called := m[1], m[2] != ""
 			// In a longer span only names that can't be plain words count.
 			plain := name != s && !called && !strings.Contains(name, "_") && !innerCapRe.MatchString(name)
-			if plain || seen[name] || !usefulTerm(name) {
+			if plain || name[0] >= '0' && name[0] <= '9' || seen[name] || !usefulTerm(name) {
 				continue
 			}
 			seen[name] = true

@@ -20,6 +20,7 @@ func TestCodeNames(t *testing.T) {
 		{"Call `$this->repo->findActive($id)` and set `is_active`.", []string{"findActive", "is_active"}},
 		{"NameCrypt::openText() and loadAll() do this in JavaScript and PostgreSQL.", []string{"openText", "loadAll", "NameCrypt"}},
 		{"See `app/Models/NameCrypt.php`, `old-bundle.js` and `/api/userNames`.", nil},
+		{"Migration `2026_01_02_000003_add_role_column` runs too late.", nil}, // a file's name
 		{"It answers `Something unexpected happened` when `id` is empty.", nil},
 	} {
 		if got := codeNames(Finding{Title: "T", Body: c.body}); !slices.Equal(got, c.want) {
