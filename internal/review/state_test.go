@@ -3,6 +3,7 @@ package review
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -122,6 +123,41 @@ func TestStateReadersForLaterEffects(t *testing.T) {
 	}
 }
 
+// Among files with a field of the same name, the one about the same model is
+// shown, also when the bug is that it never checks the field.
+func TestStateReadersOfTheSameModel(t *testing.T) {
+	job := "<?php\nclass Notify {\n    public function handle() {\n        CallLog::create([\n            'status' => 'failed',\n            'send_status' => 0,\n        ]);\n    }\n}\n"
+	repo := MapSearch{
+		"app/Pick.php":                        []byte("<?php\nclass Pick {\n    public function due() {\n        return User::whereNotIn('id', CallLog::pluck('user_id'))->get();\n    }\n}\n"),
+		"database/migrations/1_call_logs.php": []byte("<?php\nif (x) {\n$t->integer('send_status');\n}\n"),
+	}
+	for i := range 9 {
+		repo[fmt.Sprintf("app/A%d.php", i)] = []byte("<?php\nclass Other {\n    public function x() {\n        if ($mail->send_status > 0) { return 1; }\n    }\n}\n")
+	}
+	f := fileOf(t, "app/Notify.php", diff.Added, added("app/Notify.php", job))
+	in := Input{Repo: defaults(), Search: repo, Files: []diff.File{f}}
+	got := stateBlock(context.Background(), in, []Finding{{Path: "app/Notify.php", StartLine: 5, EndLine: 5, Body: "The next run never retries this user."}},
+		[]*diff.File{&f}, map[string]string{"app/Notify.php": job}, 9000)
+	if i, j := strings.Index(got, "app/Pick.php"), strings.Index(got, "app/A0.php"); i < 0 || j < i || strings.Contains(got, "migrations/") {
+		t.Error(got)
+	}
+}
+
+func TestReadRank(t *testing.T) {
+	for line, want := range map[string]int{
+		"$run->status = 'done';":          2,
+		"$x = $run->error_count;":         1,
+		"'error_count' => $errors,":       1,
+		"if ($run->error_count > 0) {":    0,
+		"$q->where('error_count', 0);":    0,
+		"return $run->error_count === 0;": 0,
+	} {
+		if got := readRank(line); got != want {
+			t.Errorf("%s: %d, want %d", line, got, want)
+		}
+	}
+}
+
 func TestStateWritten(t *testing.T) {
 	for line, want := range map[string]string{
 		"$run->error_count += 1;":                     "error_count|",
@@ -133,6 +169,9 @@ func TestStateWritten(t *testing.T) {
 		"if (run.errorCount == 0) {":                  "|",
 		"$rows = load();":                             "|",
 		"// run.error_count = 1":                      "|",
+		"row.State = db.StatusSent":                   "StatusSent|State",
+		"const status = 'done';":                      "|status,done",
+		"slog.Info(\"x\", \"run_state\": run.id)":     "|",
 		"  ErrorCount: failed,":                       "ErrorCount|",
 	} {
 		var w writtenState

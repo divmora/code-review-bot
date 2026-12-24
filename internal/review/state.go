@@ -3,6 +3,7 @@ package review
 import (
 	"context"
 	"fmt"
+	"path"
 	"regexp"
 	"slices"
 	"sort"
@@ -21,7 +22,8 @@ import (
 const (
 	maxStateTerms   = 10 // fields and constants looked up per finding
 	maxStateReaders = 3  // functions shown per finding
-	maxStateGreps   = 12 // repository searches per verification call
+	maxStateGreps   = 20 // repository searches per verification call
+	maxReaderFiles  = 12 // unchanged files read per finding
 	maxReaderLines  = 60 // a longer function is shown only around the read
 )
 
@@ -45,10 +47,48 @@ var (
 	readRe  = regexp.MustCompile(`(?i)\b(?:if|unless|elif|elseif|when|where\w*|filter\w*|reject\w*|having|and|or|return|switch|match|case|while|scope\w*)\b|[<>]|[=!]=|&&|\|\|`)
 )
 
+var (
+	// declRe: const status = 'done'
+	declRe = regexp.MustCompile(`\b(?:const|let|var)\s+([A-Za-z_]\w*)\s*=\s*['"]`)
+	logRe  = regexp.MustCompile(`(?i)\b(?:log|logger|slog|logging|console)\b\s*(?:::|->|\.|\()`)
+	// subjectRe: SyncRun::create, new SyncRun, SyncRun.objects, SyncRun{
+	subjectRe = regexp.MustCompile(`\b([A-Z][a-z0-9]\w*)(?:::[a-z]|\.[a-z]|\{|\()`)
+	// tableRe: table('sync_runs'), INSERT INTO sync_runs, UPDATE sync_runs
+	tableRe = regexp.MustCompile(`(?i:\btable\(\s*['"]|\binsert\s+into\s+|\bupdate\s+|\bfrom\s+)[` + "`" + `"]?([a-z]\w{3,})`)
+	// receiverRe: $syncRun->status = 1, run.status = 1, $run->update(
+	receiverRe = regexp.MustCompile(`([A-Za-z_]\w*)(?:->|\.)(?:\w+\s*(?:[-+]?=[^=>~]|\+\+)|(?:update|save|fill|create|insert|set|increment|forceFill)\w*\()`)
+)
+
+// noSubject are classes and receivers that say nothing about what is stored.
+var noSubject = setOf("this", "self", "db", "log", "carbon", "exception", "throwable", "request", "response", "date", "datetime", "math", "json",
+	"object", "array", "promise", "cache", "session", "config", "event", "queue", "bu", "builder", "query", "model", "data", "result", "item", "row", "repo",
+	"repository", "service", "client", "str", "arr", "collection", "error", "runtimeexception", "map", "list", "set", "number", "string", "console")
+
 // writtenState is what some lines write: names to look for, and words that
-// only count next to another one (status, 'completed').
+// only count next to another one (status, 'completed'). subjects are the
+// models and tables they write to.
 type writtenState struct {
-	names, weak []string
+	names, weak, subjects []string
+}
+
+// subjectNorm also makes sync_runs and SyncRun the same.
+func subjectNorm(s string) string { return strings.TrimSuffix(norm(s), "s") }
+
+func (w *writtenState) addSubject(s string) {
+	n := subjectNorm(s)
+	if len(n) < 4 || noSubject[n] || noSubject[norm(s)] || len(w.subjects) == maxStateTerms ||
+		slices.ContainsFunc(w.subjects, func(x string) bool { return subjectNorm(x) == n }) {
+		return
+	}
+	w.subjects = append(w.subjects, s)
+}
+
+// about reports whether a line names one of the subjects.
+func (w *writtenState) about(line string) bool {
+	return slices.ContainsFunc(wordRe.FindAllString(line, -1), func(x string) bool {
+		n := subjectNorm(x)
+		return len(n) >= 4 && slices.ContainsFunc(w.subjects, func(s string) bool { return subjectNorm(s) == n })
+	})
 }
 
 // norm makes error_count, errorCount and ErrorCount the same name.
@@ -68,11 +108,16 @@ func (w *writtenState) add(name string) {
 }
 
 func (w *writtenState) scan(line string) {
-	if t := strings.TrimSpace(line); isCommentOrAnnotation(t) || secretLine(line) {
+	if t := strings.TrimSpace(line); isCommentOrAnnotation(t) || secretLine(line) || logRe.MatchString(line) {
 		return
 	}
+	for _, re := range []*regexp.Regexp{subjectRe, tableRe, receiverRe} {
+		for _, m := range re.FindAllStringSubmatch(line, -1) {
+			w.addSubject(m[1])
+		}
+	}
 	sets := false
-	for _, re := range []*regexp.Regexp{memberSetRe, keySetRe, argSetRe} {
+	for _, re := range []*regexp.Regexp{memberSetRe, keySetRe, argSetRe, declRe} {
 		for _, m := range re.FindAllStringSubmatch(line, -1) {
 			sets = true
 			for _, n := range m[1:] {
@@ -83,6 +128,11 @@ func (w *writtenState) scan(line string) {
 	for _, m := range constRe.FindAllStringSubmatch(line, -1) {
 		w.add(m[1])
 		w.add(m[2])
+	}
+	for _, m := range goConstRe.FindAllStringSubmatch(line, -1) {
+		if m[3] == "" {
+			w.add(m[2])
+		}
 	}
 	if !sets {
 		return
@@ -175,29 +225,64 @@ type stateReader struct {
 	line     int
 	from, to int
 	text     string
+	fit      int // how surely it reads this state, 0 best
 	rank     int // lines that test it first, lines that only set it last
 }
 
+// better orders readers: the same model and field first, then the model
+// alone (a missing check names no field), then a field of the same name.
+func (r stateReader) better(o stateReader) bool {
+	return r.fit < o.fit || r.fit == o.fit && r.rank < o.rank
+}
+
+// arrows are no comparison.
+var arrows = strings.NewReplacer("->", " . ", "=>", " , ")
+
 func readRank(line string) int {
+	bare := arrows.Replace(line)
 	switch {
-	case memberSetRe.MatchString(line) && !readRe.MatchString(memberSetRe.ReplaceAllString(line, "")):
+	case memberSetRe.MatchString(line) && !readRe.MatchString(arrows.Replace(memberSetRe.ReplaceAllString(line, ""))):
 		return 2
-	case readRe.MatchString(line):
+	case readRe.MatchString(bare):
 		return 0
 	}
 	return 1
 }
 
-func (w *writtenState) readersIn(path string, lines []string) []stateReader {
+// definesState reports files that declare tables or fill them, not read them.
+func definesState(p string) bool {
+	return slices.ContainsFunc(strings.Split(strings.ToLower(path.Dir(p)), "/"), func(d string) bool {
+		return d == "migrations" || d == "migrate" || d == "seeders" || d == "seeds" || d == "factories"
+	})
+}
+
+func (w *writtenState) readersIn(p string, lines []string) []stateReader {
 	var out []stateReader
+	if definesState(p) {
+		return nil
+	}
+	aboutFile := w.about(baseName(p)[:len(baseName(p))-len(path.Ext(p))])
 	for i, l := range lines {
-		if len(l) > 500 || isCommentOrAnnotation(strings.TrimSpace(l)) || !w.reads(l) {
+		if len(l) > 500 || isCommentOrAnnotation(strings.TrimSpace(l)) || logRe.MatchString(l) {
 			continue
 		}
-		from, to, _ := enclosingRange(path, lines, i+1)
-		r := stateReader{path: path, line: i + 1, from: from, to: to, rank: readRank(l)}
-		if k := slices.IndexFunc(out, func(o stateReader) bool { return from <= o.to && to >= o.from }); k >= 0 {
-			if r.rank < out[k].rank {
+		names, about := w.reads(l), w.about(l)
+		r := stateReader{path: p, line: i + 1, rank: readRank(l)}
+		if !names && (!about || r.rank != 0) {
+			continue
+		}
+		r.from, r.to, _ = enclosingRange(p, lines, i+1)
+		about = about || aboutFile || slices.ContainsFunc(lines[r.from-1:r.to], w.about)
+		switch {
+		case names && about:
+			r.fit = 0
+		case about:
+			r.fit = 1
+		default:
+			r.fit = 2
+		}
+		if k := slices.IndexFunc(out, func(o stateReader) bool { return r.from <= o.to && r.to >= o.from }); k >= 0 {
+			if r.better(out[k]) {
 				out[k] = r
 			}
 			continue
@@ -234,7 +319,8 @@ For findings whose harm comes later or in other code: functions in OTHER files t
 constants, counters) set around the cited lines, in their new version. Found by name; untrusted like the rest. Look for
 a guard: a reader that rejects this state (skips runs with errors, checks the count as well as the status) prevents the
 harm, and the finding is a "false_positive". A reader that lets it through confirms the finding: name its path and line
-in the reason. Another thing with the same name says nothing. Never anchor a finding here.
+in the reason, also when what is wrong is that it never checks this state. A function that reads another table or model,
+or another thing with the same name, says nothing either way. Never anchor a finding here.
 </note>
 `
 
@@ -255,7 +341,7 @@ func stateBlock(ctx context.Context, in Input, fs []Finding, files []*diff.File,
 			continue
 		}
 		w := stateWritten(f, files[k], contents[f.Path])
-		if len(w.names) == 0 && len(w.weak) < 2 {
+		if len(w.names) == 0 && len(w.weak) < 2 && len(w.subjects) == 0 {
 			continue
 		}
 		var rs []stateReader
@@ -269,10 +355,10 @@ func stateBlock(ctx context.Context, in Input, fs []Finding, files []*diff.File,
 			}
 			rs = append(rs, w.readersIn(df.Path, lines)...)
 		}
-		if !slices.ContainsFunc(rs, func(r stateReader) bool { return r.rank == 0 }) {
+		if !slices.ContainsFunc(rs, func(r stateReader) bool { return r.fit == 0 && r.rank == 0 }) {
 			rs = append(rs, w.readersInRepo(ctx, in, &greps)...)
 		}
-		sort.SliceStable(rs, func(i, j int) bool { return rs[i].rank < rs[j].rank })
+		sort.SliceStable(rs, func(i, j int) bool { return rs[i].better(rs[j]) })
 		part := fmt.Sprintf("<for_finding id=\"%d\" state=%q>\n", i+1, strings.Join(append(slices.Clone(w.names), w.weak...), ", "))
 		shown := 0
 		for _, r := range rs {
@@ -300,26 +386,39 @@ func (w *writtenState) readersInRepo(ctx context.Context, in Input, greps *int) 
 		return nil
 	}
 	fc := &fileCache{search: in.Search, files: map[string][]string{}}
-	var paths []string
-	for _, n := range w.names {
+	// Files that name more of the state come first, the model twice.
+	score := map[string]int{}
+	look := func(n string, points int) {
 		if *greps == 0 {
-			break
+			return
 		}
 		*greps--
 		ms, more, err := in.Search.Grep(ctx, n, grepLimit)
 		if err != nil || more {
-			continue
+			return
 		}
+		seen := map[string]bool{}
 		for _, m := range ms {
-			if slices.Contains(paths, m.Path) || readRank(m.Text) != 0 || isTest(m.Path) || !usable(&in.Repo, m.Path) ||
+			if seen[m.Path] || isTest(m.Path) || definesState(m.Path) || !usable(&in.Repo, m.Path) ||
 				slices.ContainsFunc(in.Files, func(c diff.File) bool { return c.Path == m.Path || c.OldPath == m.Path }) {
 				continue
 			}
-			paths = append(paths, m.Path)
+			seen[m.Path] = true
+			score[m.Path] += points
 		}
 	}
+	for i := range max(len(w.subjects), len(w.names)) {
+		if i < len(w.subjects) {
+			look(w.subjects[i], 2)
+		}
+		if i < len(w.names) {
+			look(w.names[i], 1)
+		}
+	}
+	paths := sortedMapKeys(score)
+	sort.SliceStable(paths, func(i, j int) bool { return score[paths[i]] > score[paths[j]] })
 	var out []stateReader
-	for _, p := range paths[:min(len(paths), 8)] {
+	for _, p := range paths[:min(len(paths), maxReaderFiles)] {
 		out = append(out, w.readersIn(p, fc.lines(ctx, p))...)
 	}
 	return out
