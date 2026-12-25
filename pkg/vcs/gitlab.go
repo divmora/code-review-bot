@@ -151,7 +151,20 @@ func (d glDiff) toFile() (diff.File, error) {
 	return f, nil
 }
 
+// Files lists the changed files. GitLab withholds the diff of a big file
+// (too_large, collapsed), so those are computed from the file's content.
 func (g *GitLabClient) Files(ctx context.Context, pr *PR) ([]diff.File, error) {
+	files, err := g.apiFiles(ctx, pr)
+	if err != nil {
+		return files, err
+	}
+	fillWithheld(ctx, files, pr.BaseSHA, pr.HeadSHA, func(ctx context.Context, path, ref string) ([]byte, error) {
+		return g.FileContent(ctx, pr, path, ref)
+	})
+	return files, ctx.Err()
+}
+
+func (g *GitLabClient) apiFiles(ctx context.Context, pr *PR) ([]diff.File, error) {
 	var out []diff.File
 	err := g.pages(ctx, g.mrPath(pr.Ref)+"/diffs", func(raw []byte) error {
 		var page []glDiff

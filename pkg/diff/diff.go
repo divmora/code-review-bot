@@ -53,7 +53,10 @@ type File struct {
 	Binary  bool
 	// Truncated is set when the platform withheld the patch (too large).
 	Truncated bool
-	Hunks     []Hunk
+	// TruncatedWhy says why the patch couldn't be computed instead ("" when
+	// that wasn't tried).
+	TruncatedWhy string
+	Hunks        []Hunk
 }
 
 var hunkHeader = regexp.MustCompile(`^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@ ?(.*)$`)
