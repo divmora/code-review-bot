@@ -79,6 +79,7 @@ func TestSkipReasonDeletions(t *testing.T) {
 		{"deleted, content not shown", diff.File{Path: "a.go", Status: diff.Deleted}, SkipDeletedNoContent},
 		{"deleted binary", diff.File{Path: "a.bin", Status: diff.Deleted, Binary: true}, "binary"},
 		{"deleted, too large for the host", diff.File{Path: "a.go", Status: diff.Deleted, Truncated: true}, skipDiffTooLargeOnAPI},
+		{"too large for the host, and not computed either", diff.File{Path: "a.go", Truncated: true, TruncatedWhy: "git isn't installed"}, skipDiffTooLargeOnAPI + "; git isn't installed"},
 		{"deleted lockfile", in(deleted, "go.sum"), skipIgnoredByDefault},
 		{"pure rename", diff.File{Path: "b.go", Status: diff.Renamed}, SkipNoTextChanges},
 	} {

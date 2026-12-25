@@ -62,6 +62,8 @@ func skipReason(f *diff.File, rc *config.RepoConfig) string {
 	switch {
 	case f.Binary:
 		return "binary"
+	case f.Truncated && f.TruncatedWhy != "":
+		return skipDiffTooLargeOnAPI + "; " + f.TruncatedWhy
 	case f.Truncated:
 		return skipDiffTooLargeOnAPI
 	case len(f.Hunks) == 0 && f.Status == diff.Deleted:
