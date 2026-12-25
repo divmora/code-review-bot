@@ -23,7 +23,7 @@ type Approval struct {
 	// this high (issue #70).
 	MinSecurity int
 	// Withdraw removes the bot's earlier approval when a review doesn't
-	// pass, and when it can't decide (too large, part of it failed) about
+	// pass, and when it can't decide (files not reviewed, part of it failed) about
 	// a head it hadn't reviewed before: an approval must not outlive the
 	// code it was given for. Without it, an earlier approval is left as is.
 	Withdraw bool
@@ -35,7 +35,7 @@ const (
 	ApprovalAlreadyApproved = "already_approved" // passes; the bot had approved this head
 	ApprovalWithdrawn       = "withdrawn"        // doesn't pass (or a new head can't be judged); the bot's approval was removed
 	ApprovalNotApproved     = "not_approved"     // doesn't pass; no approval to remove (or Withdraw is off)
-	ApprovalUnchanged       = "unchanged"        // not enough to decide (partial, too large, nothing reviewed)
+	ApprovalUnchanged       = "unchanged"        // not enough to decide (partial, files not reviewed, nothing reviewed)
 	ApprovalFailed          = "failed"           // the code host refused (see the logs)
 	ApprovalStale           = "stale"            // the head moved during the review: left for the new head's review
 	ApprovalNotNeeded       = "not_needed"       // the PR was merged or closed: nothing to approve (issue #84)
@@ -51,9 +51,8 @@ const (
 // Decide applies the rule to a review result. reason says why, for the
 // approval message and the logs.
 func (a Approval) Decide(res *review.Result) (verdict, reason string) {
-	switch {
-	case res == nil, res.TooLarge:
-		return verdictUnknown, "the change was too large to review"
+	if res == nil {
+		return verdictUnknown, "nothing was reviewed"
 	}
 	n, names := unreviewed(res.Skipped)
 	if len(res.Reviewed) == 0 && n == 0 {

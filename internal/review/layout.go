@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -167,7 +168,7 @@ func (e *Engine) verifyShared(ctx context.Context, res *Result, in Input, byPath
 			var t strings.Builder
 			t.WriteString(verifySystem + note + "\n\n")
 			t.WriteString(manifestBlock(all, res.FileSummaries, verifyManifestNote, max(4000, e.Limits.BatchTokens*4/10)))
-			t.WriteString(evidenceBlock(cands, all, max(4000, e.Limits.BatchTokens*4/6)))
+			t.WriteString(evidenceBlock(cands, slices.Concat(all, res.left), max(4000, e.Limits.BatchTokens*4/6)))
 			t.WriteString(fileUseBlock(ctx, in, cands))
 			t.WriteString(unknownNamesBlock(ctx, in, cands))
 			t.WriteString(xf.goneBlock(cands))

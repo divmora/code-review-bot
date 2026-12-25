@@ -140,7 +140,7 @@
       <tbody>
         <tr><td><code>concurrency</code></td><td><code>4</code></td><td>Parallel model calls per review.</td></tr>
         <tr><td><code>batch_tokens</code></td><td><code>40000</code></td><td>Estimated prompt tokens per call.</td></tr>
-        <tr><td><code>max_files</code></td><td><code>150</code></td><td>PRs with more reviewable files are skipped.</td></tr>
+        <tr><td><code>max_files</code></td><td><code>150</code></td><td>Files per review. A larger PR gets its riskiest files reviewed first; the next review continues with the rest, and there is no approval until all are reviewed.</td></tr>
         <tr><td><code>full_file_max_lines</code></td><td><code>800</code></td><td>Files up to this size are sent whole for context.</td></tr>
         <tr><td><code>context_lines</code></td><td><code>60</code></td><td>Larger files: lines sent around each change.</td></tr>
         <tr><td><code>cross_file.enabled</code></td><td><code>true</code></td><td>Add call sites and definitions from other files to the prompts, found with <code>git grep</code> in a checkout that has the PR's head commit. Also looks up functions that a major library upgrade removes.</td></tr>

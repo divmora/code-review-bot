@@ -175,14 +175,15 @@ func (r *Runner) setStatus(ctx context.Context, c vcs.Client, pr *vcs.PR, state,
 // statusLine is the commit status text, e.g.
 // "Reviewed: 2 comments · Quality 60 · Security 100 · Maintainability 72".
 func statusLine(res *review.Result, posted int) string {
-	if res.TooLarge {
-		return "Not reviewed: too many files"
+	s := "Reviewed"
+	if c := res.Coverage; c != nil && c.OverLimit > 0 {
+		s = fmt.Sprintf("Reviewed %d of %d files", c.Reviewed, c.Files)
 	}
-	s := fmt.Sprintf("Reviewed: %d comment", posted)
+	s += fmt.Sprintf(": %d comment", posted)
 	if posted != 1 {
 		s += "s"
 	}
-	if res.IncrementalOf != "" {
+	if res.IncrementalOf != "" && res.IncrementalOf != res.HeadSHA {
 		s += " (new commits)"
 	}
 	if sc := res.Scores; sc != nil {
@@ -211,7 +212,7 @@ func placeholders(rc config.RepoConfig, bot string) (summary, title string) {
 // again first so edits made during the review are not lost. Failures are
 // logged: the review itself is already posted.
 func (r *Runner) updatePR(ctx context.Context, c vcs.Client, ref vcs.Ref, res *review.Result, bot, summaryPH, titlePH string, autoAppend bool) {
-	if res.TooLarge || len(res.Reviewed) == 0 {
+	if len(res.Reviewed) == 0 {
 		// Nothing was reviewed: the summary comment explains why, and a
 		// description block saying so helps nobody.
 		return
@@ -304,6 +305,15 @@ func (r *Runner) loadRepoConfigAt(ctx context.Context, c vcs.Client, pr *vcs.PR,
 	return rc, nil
 }
 
+// tooLargeText marks a summary of a version that reviewed nothing of a PR
+// above max_files, yet recorded its head as reviewed: there is nothing to
+// build on.
+const tooLargeText = "so it was not reviewed automatically"
+
+// maxComment is the longest comment a code host takes, less some room for
+// the signature, in bytes (the hosts count characters).
+var maxComment = map[string]int{vcs.GitHub: 65000, vcs.GitLab: 990000, vcs.Bitbucket: 32000}
+
 // Review runs one review end to end.
 func (r *Runner) Review(ctx context.Context, c vcs.Client, ref vcs.Ref, opts Options) (*Outcome, error) {
 	r.useStateKey(c)
@@ -338,7 +348,8 @@ func (r *Runner) Review(ctx context.Context, c vcs.Client, ref vcs.Ref, opts Opt
 	if err != nil {
 		return nil, fmt.Errorf("read previous review state: %w", err)
 	}
-	if opts.Auto && state.ReviewedSHA == pr.HeadSHA && pr.HeadSHA != "" {
+	notReviewed := strings.Contains(state.SummaryBody, tooLargeText)
+	if opts.Auto && state.ReviewedSHA == pr.HeadSHA && pr.HeadSHA != "" && !notReviewed {
 		out.SkipReason = "commit " + pr.HeadSHA + " was already reviewed"
 		return out, nil
 	}
@@ -392,8 +403,21 @@ func (r *Runner) Review(ctx context.Context, c vcs.Client, ref vcs.Ref, opts Opt
 	if r.Cfg.Review.CrossFile.On() {
 		r.codeSearch(ctx, c, pr, &in)
 	}
-	if !opts.Full && *rc.AutoReview.Incremental && state.ReviewedSHA != "" && state.ReviewedSHA != pr.HeadSHA {
-		paths, err := c.ChangedPaths(ctx, pr, state.ReviewedSHA, pr.HeadSHA)
+	var prev review.State
+	hasPrev := len(state.State) > 0 && json.Unmarshal(state.State, &prev) == nil
+	covered, covErr := prev.CoveredFiles()
+	if covErr != nil {
+		r.Logger.Warn("can't tell what was reviewed before; doing a full review", "error", covErr)
+	}
+	// The same commit is reviewed again, unless the last review left files
+	// for this one.
+	sameHead := state.ReviewedSHA == pr.HeadSHA
+	if !opts.Full && *rc.AutoReview.Incremental && state.ReviewedSHA != "" && !notReviewed && covErr == nil && (!sameHead || prev.Pending > 0) {
+		var paths []string
+		var err error
+		if !sameHead {
+			paths, err = c.ChangedPaths(ctx, pr, state.ReviewedSHA, pr.HeadSHA)
+		}
 		if err != nil {
 			// Force-pushes drop the old commit; review everything.
 			r.Logger.Info("incremental range unavailable; doing a full review", "from", state.ReviewedSHA, "error", err)
@@ -403,15 +427,19 @@ func (r *Runner) Review(ctx context.Context, c vcs.Client, ref vcs.Ref, opts Opt
 				in.OnlyPaths[p] = true
 			}
 			in.IncrementalFrom = state.ReviewedSHA
-			var prev review.State
-			if len(state.State) > 0 && json.Unmarshal(state.State, &prev) == nil {
-				in.PrevFileSummaries = prev.FileSummaries
+			if hasPrev {
 				in.PrevDiagram = prev.Diagram
-				in.PrevDeletions = map[string]bool{}
-				for _, p := range prev.Deletions {
-					in.PrevDeletions[p] = true
-				}
 			}
+		}
+	}
+	// What earlier reviews read counts when this one builds on them, and
+	// for the files that don't fit in another review of the same commit.
+	if hasPrev && !opts.Full && !notReviewed && covErr == nil && (in.OnlyPaths != nil || sameHead) {
+		in.PrevCovered = covered
+		in.PrevFileSummaries = prev.FileSummaries
+		in.PrevDeletions = map[string]bool{}
+		for _, p := range prev.Deletions {
+			in.PrevDeletions[p] = true
 		}
 	}
 
@@ -509,7 +537,7 @@ func (r *Runner) Review(ctx context.Context, c vcs.Client, ref vcs.Ref, opts Opt
 	}
 	bot := r.botName(ctx, c, ref.Host)
 	summaryPH, titlePH := placeholders(rc, bot)
-	body := review.SummaryMarkdown(res, review.SummaryOptions{BotName: bot, Rejected: out.Rejected, Posted: out.Posted, Commands: r.Cfg.Review.Commands, TitlePlaceholder: titlePH,
+	body := review.SummaryMarkdown(res, review.SummaryOptions{BotName: bot, Rejected: out.Rejected, Posted: out.Posted, Commands: r.Cfg.Review.Commands, TitlePlaceholder: titlePH, MaxBytes: maxComment[c.Platform()],
 		Ended: endedNote(out.EndedDuringReview, opts.Approval != nil), NotApproved: notApproved(opts.Approval, res, out.EndedDuringReview != "" || ended(pr))})
 	if err := c.UpsertSummary(ctx, pr, state, body); err != nil {
 		return out, fmt.Errorf("post summary: %w", err)
@@ -550,8 +578,7 @@ func (r *Runner) Review(ctx context.Context, c vcs.Client, ref vcs.Ref, opts Opt
 			return out, nil
 		}
 		// The last review was of this same head: an approval then was for it.
-		sameHead := state != nil && state.ReviewedSHA != "" && state.ReviewedSHA == pr.HeadSHA
-		out.Approval, out.ApprovalReason = r.approve(ctx, c, pr, res, *opts.Approval, bot, sameHead)
+		out.Approval, out.ApprovalReason = r.approve(ctx, c, pr, res, *opts.Approval, bot, sameHead && pr.HeadSHA != "")
 		if out.Approval == ApprovalFailed {
 			// It may have been merged between the check and the call.
 			if fresh := r.reread(ctx, c, ref, pr); ended(fresh) {

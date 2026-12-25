@@ -38,13 +38,15 @@ const (
 	SkipDeletedNoContent  = "deleted, and the diff doesn't show its content"
 	SkipDeletionTooLarge  = "deletion too large to review in full"
 	SkipTooManyDeletions  = "too many deletions to review"
+	SkipOverLimit         = "over max_files, not reviewed yet"
 	skipIgnoredByDefault  = "ignored by default (lockfile, generated, vendored or asset)"
 	skipDiffTooLargeOnAPI = "diff too large for the code host API"
 )
 
 // Unreviewed reports whether a skipped file holds a change nobody reviewed
 // that the repository's own config didn't exclude: binary, truncated,
-// generated, ignored by default, or a deletion the bot couldn't judge. The
+// generated, ignored by default, over max_files, or a deletion the bot
+// couldn't judge. The
 // PR's author controls those files, so they keep the bot from approving.
 func (s SkippedFile) Unreviewed() bool {
 	return s.Reason != SkipPathFilters && s.Reason != SkipNoTextChanges
