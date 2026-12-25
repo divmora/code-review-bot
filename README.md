@@ -408,14 +408,14 @@ Names too generic to tell their uses apart (more than 200 matches, more than two
 
 ### Major library upgrades
 
-A PR that moves a library to a new major version breaks code it doesn't touch: whatever still calls a function the new version removed. When a dependency's major version goes up, the bot asks the model which functions that removes, looks each one up in the repository, and gives the reviewer and the verifier the places that still use them. A real use becomes one finding on the line that makes the upgrade: major, or minor when the PR also loads a compatibility layer such as jQuery Migrate.
+A PR that moves a library to a new major version breaks code it doesn't touch: whatever still calls a function the new version removed, or calls one in a way it no longer accepts. When a dependency's major version goes up, the bot asks the model which functions that removes and which calls it breaks (changed arguments or results, each with a search pattern), looks each one up in the whole repository, and gives the reviewer and the verifier the places it found. A real use becomes one finding on the line that makes the upgrade: major, or minor when the PR also loads a compatibility layer such as jQuery Migrate.
 
 - **Where upgrades are seen:** `package.json`, `composer.json`, `bower.json` (also a vendored library's own manifest under `bower_components/`), `requirements*.txt`, `constraints.txt`, `pyproject.toml`, `Pipfile`, `Gemfile`, `*.gemspec`, and script or style URLs with a version (`jquery/3.7.1/jquery.min.js`, `bootstrap@5.3.0`). The old and new version have to be in the same file's diff.
-- **What it costs:** one extra model call, only for such a PR, and nothing otherwise. Up to 5 libraries and 25 names each are looked up.
+- **What it costs:** one extra model call, only for such a PR, and nothing otherwise. Up to 5 libraries are looked up, with 25 removed names and 15 changed calls from the model each.
 - **What it needs:** the same checkout as the rest of cross-file context; `review.cross_file.enabled: false` turns both off.
-- **Its limits:** the list comes from what the model knows of the library, so a use it doesn't know about is missed (for jQuery 3, a short built-in list is always added). Names found on more than 400 lines are not told apart; the "Major upgrade" line lists them. Behaviour that changed without a removal isn't looked for.
+- **Its limits:** the list comes from what the model knows of the library, so a use it doesn't know about is missed (a short built-in list is always added for jQuery 3, and for Laravel 10, where `DB::raw()` can no longer be used as a string, as in `DB::select(DB::raw('...'))`). A changed call is found by how it is written, so one that gets its argument through a variable (`$sql = DB::raw('...'); DB::select($sql)`) is missed. Names found on more than 400 lines are not told apart; the "Major upgrade" line lists them.
 
-The walkthrough's review details have a "Major upgrade" line per library, and the JSON result's `upgrades` lists them with what is still used, or why the check didn't run. A check that fails doesn't fail the review or hold back an approval.
+The walkthrough's review details have a "Major upgrade" line per library, and the JSON result's `upgrades` lists them with what is still used (`still_used`), the calls that may break (`changed_used`), or why the check didn't run. A check that fails doesn't fail the review or hold back an approval.
 
 ### Changes split across files of the same PR
 

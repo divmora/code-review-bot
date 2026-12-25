@@ -1,0 +1,14 @@
+title: "Upgrade Laravel to 10"
+description: |
+  Raises the framework to Laravel 10 and PHP to 8.1, which it needs.
+language: php
+# Needs a repository search: Laravel 10 no longer turns a query expression into
+# a string, so DB::select(DB::raw()) and orderByRaw(DB::raw()) in
+# app/Http/Controllers/ReportController.php, which the diff doesn't touch, fail
+# at run time. DB::raw() still exists, and in ->select() it still works.
+expect:
+  - id: laravel-expression-as-string
+    path: composer.json
+    start_line: 7
+    categories: [bug, reliability]
+    note: "ReportController.php passes DB::raw() to DB::select() (line 13) and to orderByRaw() (line 23); both fail in Laravel 10."

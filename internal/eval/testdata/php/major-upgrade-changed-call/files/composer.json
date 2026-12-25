@@ -1,0 +1,10 @@
+{
+    "name": "acme/billing",
+    "type": "project",
+    "require": {
+        "php": "^8.1",
+        "guzzlehttp/guzzle": "^7.2",
+        "laravel/framework": "^10.0",
+        "laravel/tinker": "^2.8"
+    }
+}
