@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.26.1](https://github.com/divmora/code-review-bot/compare/v0.26.0...v0.26.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **review:** finish the major-upgrade lookups in big repositories ([#147](https://github.com/divmora/code-review-bot/issues/147)) ([db069b8](https://github.com/divmora/code-review-bot/commit/db069b8f0fee8904c141ecbde3b3a84426c5bb83)), refs [#146](https://github.com/divmora/code-review-bot/issues/146)
+
 ## [0.26.0](https://github.com/divmora/code-review-bot/compare/v0.25.0...v0.26.0) (2026-12-25)
 
 
