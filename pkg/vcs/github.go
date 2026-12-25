@@ -415,6 +415,9 @@ func (g *GitHubClient) SetScoreLabels(ctx context.Context, pr *PR, scores []Scor
 			return fmt.Errorf("remove label %s: %w", stale, err)
 		}
 	}
+	if len(scores) == 0 {
+		return nil
+	}
 	var add []string
 	for _, sc := range scores {
 		name := GitHubScoreLabel(sc.Name, sc.Value)

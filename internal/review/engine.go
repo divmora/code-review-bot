@@ -179,6 +179,9 @@ type Result struct {
 	// ScoresNote says why Scores is empty when the review gave none (for
 	// example, the walkthrough failed). No scores are made up then.
 	ScoresNote string `json:"scores_note,omitempty"`
+	// ScoresOutdated: there are no scores because nothing of the new code
+	// was reviewed, so earlier scores (on labels) don't fit it either.
+	ScoresOutdated bool `json:"scores_outdated,omitempty"`
 	// CrossFile reports the related code from other files the review used
 	// (issue #69; nil when off).
 	CrossFile *CrossFileStats `json:"cross_file,omitempty"`
@@ -425,6 +428,9 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 		res.cover(in, nil)
 		e.checkReplies(ctx, res, &in)
 		e.keepOpen(res, in)
+		if res.Scores == nil {
+			e.nothingToScore(res, in)
+		}
 		res.Duration = time.Since(start)
 		return res, nil
 	}
@@ -1500,6 +1506,25 @@ func (e *Engine) noScores(res *Result, in Input, why string) {
 		res.ScoresNote += "; scores are unchanged from the last review"
 		res.carry = &carriedScores{Scores: *in.PrevScores, SHA: in.PrevScoresSHA, Open: in.PrevOpen}
 	}
+}
+
+// nothingToScore explains the missing scores of a review that read no file.
+// The last review's still stand when all the push changed needs no review;
+// not when it changed something the bot couldn't read, or when nothing of
+// the PR has been reviewed (issue #140).
+func (e *Engine) nothingToScore(res *Result, in Input) {
+	unread := slices.ContainsFunc(res.Skipped, func(s SkippedFile) bool {
+		return s.Unreviewed() && (in.OnlyPaths == nil || in.OnlyPaths[s.Path])
+	})
+	if !unread && res.Coverage.Reviewed > 0 {
+		if in.PrevScores != nil {
+			e.noScores(res, in, "nothing new to review")
+		}
+		return
+	}
+	res.ScoresOutdated = true
+	e.noScores(res, in, "")
+	res.ScoresNote = "the changes couldn't be reviewed"
 }
 
 // anchor moves res.Scores from the previous review's scores only as far

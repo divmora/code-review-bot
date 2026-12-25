@@ -406,6 +406,15 @@ func (r *Runner) Review(ctx context.Context, c vcs.Client, ref vcs.Ref, opts Opt
 	var prev review.State
 	hasPrev := len(state.State) > 0 && json.Unmarshal(state.State, &prev) == nil
 	covered, covErr := prev.CoveredFiles()
+	if hasPrev && covered == nil && covErr == nil {
+		// A summary from before this was kept. Only a file with a summary is
+		// known to have been read: a PR above max_files was recorded as
+		// reviewed without reading any.
+		covered = map[string]string{}
+		for p := range prev.FileSummaries {
+			covered[p] = state.ReviewedSHA
+		}
+	}
 	if covErr != nil {
 		r.Logger.Warn("can't tell what was reviewed before; doing a full review", "error", covErr)
 	}
@@ -466,6 +475,9 @@ func (r *Runner) Review(ctx context.Context, c vcs.Client, ref vcs.Ref, opts Opt
 	eng := &review.Engine{LLM: model, VerifyLLM: verifier, Limits: r.Cfg.Review, Logger: r.Logger.With("pr", ref.String())}
 	res, err := eng.Run(ctx, in)
 	if err != nil {
+		if opts.Post && scoreLabels && state.ReviewedSHA != "" && !sameHead && ctx.Err() == nil {
+			r.setScoreLabels(ctx, c, pr, nil) // they rate an older commit
+		}
 		return nil, err
 	}
 	if cfgErr != nil {
@@ -547,18 +559,8 @@ func (r *Runner) Review(ctx context.Context, c vcs.Client, ref vcs.Ref, opts Opt
 		r.setStatus(ctx, c, pr, vcs.StatusSuccess, statusLine(res, out.Posted))
 		statusDone = true
 	}
-	if scoreLabels && res.Scores != nil {
-		colors := map[string]string{"green": "2da44e", "orange": "fb8c00", "red": "d73a49"}
-		var labels []vcs.ScoreLabel
-		for _, n := range review.ScoreNames {
-			v := res.Scores.Get(n)
-			labels = append(labels, vcs.ScoreLabel{Name: n, Value: v, Color: colors[review.ScoreBand(v)]})
-		}
-		// Labels are a convenience: a failure (e.g. missing permission) is
-		// logged, not fatal, since the review is already posted.
-		if err := c.SetScoreLabels(ctx, pr, labels); err != nil {
-			r.Logger.Warn("could not set score labels", "error", err)
-		}
+	if scoreLabels && (res.Scores != nil || res.ScoresOutdated) {
+		r.setScoreLabels(ctx, c, pr, res.Scores)
 	}
 	if opts.Approval != nil {
 		fresh := r.reread(ctx, c, ref, pr)
@@ -588,6 +590,23 @@ func (r *Runner) Review(ctx context.Context, c vcs.Client, ref vcs.Ref, opts Opt
 		}
 	}
 	return out, nil
+}
+
+// setScoreLabels shows the scores as labels on the PR; nil removes the
+// labels of an earlier review. Labels are a convenience: a failure (e.g.
+// missing permission) is logged, not fatal.
+func (r *Runner) setScoreLabels(ctx context.Context, c vcs.Client, pr *vcs.PR, scores *review.Scores) {
+	colors := map[string]string{"green": "2da44e", "orange": "fb8c00", "red": "d73a49"}
+	var labels []vcs.ScoreLabel
+	if scores != nil {
+		for _, n := range review.ScoreNames {
+			v := scores.Get(n)
+			labels = append(labels, vcs.ScoreLabel{Name: n, Value: v, Color: colors[review.ScoreBand(v)]})
+		}
+	}
+	if err := c.SetScoreLabels(ctx, pr, labels); err != nil {
+		r.Logger.Warn("could not set score labels", "error", err)
+	}
 }
 
 // reread fetches the PR again (its head and state may have changed during

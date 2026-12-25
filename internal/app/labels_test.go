@@ -152,3 +152,49 @@ func TestApplyLabels(t *testing.T) {
 		t.Errorf("new head: %s %+v", cur(), out.Result.Labels)
 	}
 }
+
+// Issue #140: the score labels of an earlier review go when the new commit
+// couldn't be reviewed, and stay when there is nothing new to review.
+func TestScoreLabelsOfUnreviewedCommit(t *testing.T) {
+	const file = `{"filename":%q,"status":"modified","changes":2%s}`
+	const patch = `,"patch":"@@ -1 +1 @@\n-a\n+b"`
+	reviewed, _ := json.Marshal(map[string]any{"file_summaries": map[string]string{"a.go": "s"}, "scores": map[string]int{"quality": 95, "security": 100, "maintainability": 90}, "scores_sha": "h1"})
+	scored := []string{"bug", "Risk Score: 5", "Quality Score: 95", "Security Score: 100"}
+	for _, c := range []struct {
+		name    string
+		files   string
+		changed string
+		head    string
+		llmDown bool
+		want    string
+		note    string
+	}{
+		{"the push changed a file the host doesn't show", fmt.Sprintf(file, "a.go", patch) + "," + fmt.Sprintf(file, "big.go", ""), "big.go", "h2", false, "bug,Risk Score: 5", "the changes couldn't be reviewed"},
+		{"the push changed an excluded file", fmt.Sprintf(file, "a.go", patch) + "," + fmt.Sprintf(file, "docs/x.md", patch), "docs/x.md", "h2", false, strings.Join(scored, ","), "nothing new to review; scores are unchanged from the last review"},
+		{"the review failed", fmt.Sprintf(file, "a.go", patch), "a.go", "h2", true, "bug,Risk Score: 5", ""},
+		{"the review of the same commit failed", fmt.Sprintf(file, "a.go", patch), "", "h1", true, strings.Join(scored, ","), ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			llmSrv, _ := fakeLLM(t, `{"files":[],"comments":[]}`)
+			if c.llmDown {
+				llmSrv.Close()
+			}
+			gh := &fakeGitHub{head: c.head, files: "[" + c.files + "]", compare: []string{c.changed}, repoConfig: "path_filters: [\"!docs/**\"]\n",
+				summaryID: 99, summary: vcs.SummaryMarker + "\n" + vcs.ReviewedSHATag("h1") + "\n" + vcs.StateTag(reviewed)}
+			lh := &labelHost{current: append([]string{}, scored...)}
+			srv := httptest.NewServer(lh.wrap(gh.handler(t)))
+			defer srv.Close()
+			_, err := newRunner(t, llmSrv.URL).Review(context.Background(), vcs.NewGitHub(srv.URL, vcs.StaticToken("t")),
+				vcs.Ref{Platform: vcs.GitHub, Host: "github.com", Repo: "o/r", Number: 7}, Options{Post: true, ScoreLabels: ptr(true)})
+			if (err != nil) != c.llmDown {
+				t.Fatal(err)
+			}
+			if got := strings.Join(lh.current, ","); got != c.want {
+				t.Errorf("labels %s, want %s", got, c.want)
+			}
+			if !strings.Contains(gh.summary, c.note) {
+				t.Errorf("summary without %q:\n%s", c.note, gh.summary)
+			}
+		})
+	}
+}
