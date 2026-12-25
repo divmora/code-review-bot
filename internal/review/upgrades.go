@@ -566,7 +566,7 @@ func findRemovedAPI(ctx context.Context, in Input, fc *fileCache, changed map[st
 		if ext := path.Ext(m.Path); ext == ".md" || ext == ".txt" || ext == ".rst" {
 			return false
 		}
-		return usable(&in.Repo, m.Path) && !(in.SearchAtBase && changed[m.Path]) && !ownCopy(m.Path, library)
+		return usable(&in.Repo, m.Path) && (!in.SearchAtBase || !changed[m.Path]) && !ownCopy(m.Path, library)
 	})
 	if err != nil || more {
 		return nil, more, err
