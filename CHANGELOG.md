@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.26.0](https://github.com/divmora/code-review-bot/compare/v0.25.0...v0.26.0) (2026-12-25)
+
+
+### Features
+
+* **gitlab:** review files whose diff the API withholds ([#144](https://github.com/divmora/code-review-bot/issues/144)) ([bea6496](https://github.com/divmora/code-review-bot/commit/bea6496e5c26eed77d39ecc3109960706e558c38)), refs [#138](https://github.com/divmora/code-review-bot/issues/138)
+* **review:** find calls that a major upgrade breaks, not only removed functions ([#145](https://github.com/divmora/code-review-bot/issues/145)) ([bdf7449](https://github.com/divmora/code-review-bot/commit/bdf744931dff0fbdfc774fd35740eb71d1bedec6))
+* **review:** review the riskiest files of a PR over max_files ([#141](https://github.com/divmora/code-review-bot/issues/141)) ([8a056ac](https://github.com/divmora/code-review-bot/commit/8a056acf2dc87ca576585a65e39f3636e436c32c)), refs [#137](https://github.com/divmora/code-review-bot/issues/137)
+
+
+### Bug Fixes
+
+* **review:** remove score labels when a new commit wasn't reviewed ([#143](https://github.com/divmora/code-review-bot/issues/143)) ([90c0bfa](https://github.com/divmora/code-review-bot/commit/90c0bfa440b08107e11dab77db8374caab20ec69)), refs [#140](https://github.com/divmora/code-review-bot/issues/140)
+
 ## [0.25.0](https://github.com/divmora/code-review-bot/compare/v0.24.0...v0.25.0) (2026-12-24)
 
 
