@@ -86,6 +86,9 @@ type State struct {
 	// the next one: over max_files, or in a batch that failed.
 	Covered []byte `json:"covered,omitempty"`
 	Pending int    `json:"pending,omitempty"`
+	// Upgrades are the major-upgrade lookups the last review didn't finish
+	// (see UndoneUpgrades).
+	Upgrades []byte `json:"upgrades,omitempty"`
 }
 
 // summaryScoresRe reads the scores row of an older summary's table.
@@ -458,6 +461,8 @@ func summaryMarkdown(res *Result, opts SummaryOptions, rows int, keepSummaries b
 	state := State{FileSummaries: res.FileSummaries, Findings: res.open, Diagram: res.Diagram, Labels: res.LabelState, Deletions: res.deletions, Pending: res.pending}
 	if !keepSummaries {
 		state.FileSummaries = nil
+	} else if len(res.undone) > 0 {
+		state.Upgrades = packState(res.undone)
 	}
 	if res.covered != nil {
 		state.Covered = encodeCovered(res.covered)

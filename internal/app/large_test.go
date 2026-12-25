@@ -1,9 +1,13 @@
 package app
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -96,5 +100,33 @@ func TestOldSummaryCountsOnlySummarisedFiles(t *testing.T) {
 	out := reviewLimited(t, gh)(Options{})
 	if got := strings.Join(out.Result.Reviewed, " "); got != "a.go c.go" || out.Result.IncrementalOf != "h0" || strings.Join(out.Result.Unchanged, " ") != "auth.go" {
 		t.Errorf("reviewed %s, unchanged %v", got, out.Result.Unchanged)
+	}
+}
+
+// Issue #146: upgrade lookups the last review left are passed on to the next
+// one, which keeps them while it has no checkout to do them in.
+func TestUndoneUpgradeLookupsArePassedOn(t *testing.T) {
+	var zipped bytes.Buffer
+	w := gzip.NewWriter(&zipped)
+	_, _ = w.Write([]byte(`[{"library":"jquery","from":"^2.1.4","to":"^3.7.1","path":"package.json","names":[{"name":"andSelf","member":true}]}]`))
+	_ = w.Close()
+	state, _ := json.Marshal(review.State{FileSummaries: map[string]string{"package.json": "s", "a.go": "s"}, Upgrades: zipped.Bytes()})
+	gh := &fakeGitHub{head: "h1", compare: []string{"a.go"}, summaryID: 99, summary: vcs.SummaryMarker + "\n" + vcs.ReviewedSHATag("h0") + "\n" + vcs.StateTag(state),
+		files: `[{"filename":"a.go","status":"modified","changes":2,"patch":"@@ -1 +1 @@\n-a\n+one()"},` +
+			`{"filename":"package.json","status":"modified","changes":2,"patch":"@@ -7 +7 @@\n-\"jquery\": \"^2.1.4\",\n+\"jquery\": \"^3.7.1\","}]`}
+	if out := reviewLimited(t, gh)(Options{}); strings.Join(out.Result.Reviewed, " ") != "a.go" {
+		t.Errorf("reviewed %v", out.Result.Reviewed)
+	}
+	m := regexp.MustCompile(`codereview:state=(\S+) -->`).FindStringSubmatch(gh.summary)
+	if m == nil {
+		t.Fatal(gh.summary)
+	}
+	raw, _ := base64.StdEncoding.DecodeString(m[1])
+	var st review.State
+	if err := json.Unmarshal(raw, &st); err != nil {
+		t.Fatal(err)
+	}
+	if left, err := st.UndoneUpgrades(); err != nil || len(left) != 1 || left[0].Library != "jquery" || len(left[0].Names) != 1 {
+		t.Errorf("left %+v, %v", left, err)
 	}
 }

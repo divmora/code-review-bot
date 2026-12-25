@@ -500,12 +500,33 @@ func encodeCovered(covered map[string]string) []byte {
 	for _, p := range sortedKeys(keysOf(covered)) {
 		bySHA[covered[p]] = append(bySHA[covered[p]], p)
 	}
-	raw, _ := json.Marshal(bySHA)
+	return packState(bySHA)
+}
+
+// packState compresses a part of the summary's state.
+func packState(v any) []byte {
+	raw, _ := json.Marshal(v)
 	var b bytes.Buffer
 	w := gzip.NewWriter(&b)
 	_, _ = w.Write(raw)
 	_ = w.Close()
 	return b.Bytes()
+}
+
+// unpackState reads what packState wrote.
+func unpackState(data []byte, v any) error {
+	zr, err := gzip.NewReader(bytes.NewReader(data))
+	if err != nil {
+		return err
+	}
+	raw, err := io.ReadAll(io.LimitReader(zr, maxCoverageState+1))
+	if err != nil {
+		return err
+	}
+	if len(raw) > maxCoverageState {
+		return errors.New("too large")
+	}
+	return json.Unmarshal(raw, v)
 }
 
 // CoveredFiles are the files reviewed so far, with the commit each was
@@ -515,19 +536,8 @@ func (s *State) CoveredFiles() (map[string]string, error) {
 	if len(s.Covered) == 0 {
 		return nil, nil
 	}
-	zr, err := gzip.NewReader(bytes.NewReader(s.Covered))
-	if err != nil {
-		return nil, fmt.Errorf("reviewed files in the summary: %w", err)
-	}
-	raw, err := io.ReadAll(io.LimitReader(zr, maxCoverageState+1))
-	if err != nil {
-		return nil, fmt.Errorf("reviewed files in the summary: %w", err)
-	}
-	if len(raw) > maxCoverageState {
-		return nil, errors.New("reviewed files in the summary: too large")
-	}
 	var bySHA map[string][]string
-	if err := json.Unmarshal(raw, &bySHA); err != nil {
+	if err := unpackState(s.Covered, &bySHA); err != nil {
 		return nil, fmt.Errorf("reviewed files in the summary: %w", err)
 	}
 	out := map[string]string{}

@@ -441,6 +441,11 @@ func (r *Runner) Review(ctx context.Context, c vcs.Client, ref vcs.Ref, opts Opt
 			}
 		}
 	}
+	if hasPrev {
+		if in.PrevUpgrades, err = prev.UndoneUpgrades(); err != nil {
+			r.Logger.Warn("can't read the upgrade lookups the last review left; they are not done", "error", err)
+		}
+	}
 	// What earlier reviews read counts when this one builds on them, and
 	// for the files that don't fit in another review of the same commit.
 	if hasPrev && !opts.Full && !notReviewed && covErr == nil && (in.OnlyPaths != nil || sameHead) {

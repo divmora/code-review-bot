@@ -2,7 +2,9 @@ package review
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"path"
 	"regexp"
 	"slices"
@@ -33,6 +35,7 @@ const (
 	callLines        = 4   // lines a call may be split over to match a pattern
 	maxAPIUses       = 3   // uses shown per name
 	upgradeGrepLimit = 400 // a name found more often can't be told apart
+	upgradeGrepNames = 20  // names searched for at once
 	maxUpgradeTokens = 5000
 	maxAPIUseList    = 30 // further uses listed without their code
 	apiUseContext    = 3  // lines shown before and after a use
@@ -46,14 +49,17 @@ type UpgradeCheck struct {
 	To      string `json:"to"`
 	Path    string `json:"path"` // where the change makes the upgrade
 	Line    int    `json:"line"`
-	// LookedUp counts the removed names searched for; StillUsed are the
-	// ones the repository still uses.
+	// LookedUp counts the removed names searched for (without the ones not
+	// done); StillUsed are the ones the repository still uses.
 	LookedUp  int          `json:"looked_up"`
 	StillUsed []RemovedAPI `json:"still_used,omitempty"`
 	// ChangedLookedUp counts the calls searched for whose accepted arguments
 	// or result the new version changes; ChangedUsed are those found.
 	ChangedLookedUp int          `json:"changed_looked_up,omitempty"`
 	ChangedUsed     []RemovedAPI `json:"changed_used,omitempty"`
+	// NotDone counts the lookups, of both kinds, that failed or didn't fit
+	// in the time limit.
+	NotDone int `json:"not_done,omitempty"`
 	// Note says why the check didn't run, or not in full.
 	Note string `json:"note,omitempty"`
 }
@@ -68,6 +74,7 @@ type RemovedAPI struct {
 	// Uses are the first uses, as path:line.
 	Uses []string `json:"uses"`
 
+	ident string   // the identifier in Name
 	texts []string // the code of each of Uses
 	more  []string // where the other uses are, up to maxAPIUseList
 }
@@ -394,11 +401,16 @@ func ownCopy(p, library string) bool {
 // breaks. The notes to add to the prompt are by path. Problems are noted in
 // the checks, never failing the review.
 func (e *Engine) checkUpgrades(ctx context.Context, in Input, res *Result, files []*diff.File) map[string]string {
-	ups := majorUpgrades(files)
+	ups := slices.DeleteFunc(majorUpgrades(files), func(u UpgradeCheck) bool {
+		return slices.ContainsFunc(res.Upgrades, func(d UpgradeCheck) bool { return sameUpgrade(d, u) }) // finished by finishUpgrades
+	})
 	if len(ups) == 0 || !e.Limits.CrossFile.On() {
 		return nil
 	}
-	res.Upgrades = ups
+	// One slice to fill in, also for the result.
+	done := len(res.Upgrades)
+	res.Upgrades = append(res.Upgrades, ups...)
+	ups = res.Upgrades[done:]
 	fail := func(us []UpgradeCheck, why string) {
 		for i := range us {
 			us[i].Note = why
@@ -432,15 +444,7 @@ func (e *Engine) checkUpgrades(ctx context.Context, in Input, res *Result, files
 		return nil
 	}
 
-	changed := map[string]bool{}
-	for i := range in.Files {
-		changed[in.Files[i].Path], changed[in.Files[i].OldPath] = true, true
-	}
-	ctx, cancel := context.WithTimeout(ctx, crossFileTime)
-	defer cancel()
-	sem := make(chan struct{}, 4)
-	reader := &fileCache{search: in.Search, files: map[string][]string{}}
-	notes := map[string]string{}
+	look := e.newAPILookup(in, res)
 	for i := range ups {
 		u := &ups[i]
 		var names, changes []removedName
@@ -483,7 +487,6 @@ func (e *Engine) checkUpgrades(ctx context.Context, in Input, res *Result, files
 				}
 			}
 		}
-		u.LookedUp, u.ChangedLookedUp = len(names), len(changes)
 		var why []string
 		if badPatterns > 0 {
 			why = append(why, plural(badPatterns, "changed call", "changed calls")+" had no usable search pattern")
@@ -492,27 +495,52 @@ func (e *Engine) checkUpgrades(ctx context.Context, in Input, res *Result, files
 			u.Note = strings.Join(append(why, "the model named no removed or changed functions to look up"), "; ")
 			continue
 		}
-		all := slices.Concat(names, changes)
-		found := make([]*RemovedAPI, len(all))
-		errs := make([]error, len(all))
-		common := make([]bool, len(all))
-		var wg sync.WaitGroup
-		for j, n := range all {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				sem <- struct{}{}
-				defer func() { <-sem }()
-				found[j], common[j], errs[j] = findRemovedAPI(ctx, in, reader, changed, u.Library, n, fold)
-			}()
+		look.run(ctx, u, slices.Concat(names, changes), fold, why)
+	}
+	return look.notes
+}
+
+// apiLookup looks up what major upgrades remove and change, for a review.
+type apiLookup struct {
+	e       *Engine
+	in      Input
+	res     *Result
+	changed map[string]bool // the files of the change
+	reader  *fileCache
+	notes   map[string]string // for the prompt, by path
+}
+
+func (e *Engine) newAPILookup(in Input, res *Result) *apiLookup {
+	l := &apiLookup{e: e, in: in, res: res, changed: map[string]bool{}, reader: &fileCache{search: in.Search, files: map[string][]string{}}, notes: map[string]string{}}
+	for i := range in.Files {
+		l.changed[in.Files[i].Path], l.changed[in.Files[i].OldPath] = true, true
+	}
+	return l
+}
+
+// run looks up all for one library, within a time limit of its own, and
+// fills in u. What it can't finish is kept for the next review. why is what
+// the note has to say already.
+func (l *apiLookup) run(ctx context.Context, u *UpgradeCheck, all []removedName, fold bool, why []string) {
+	ctx, cancel := context.WithTimeout(ctx, crossFileTime)
+	defer cancel()
+	var undone []removedName
+	var tooCommon []string
+	var firstErr error
+	for names := range slices.Chunk(all, upgradeGrepNames) {
+		found, common, err := l.find(ctx, u.Library, names, fold)
+		if err != nil {
+			firstErr = firstError(firstErr, err)
+			undone = append(undone, names...)
+			continue
 		}
-		wg.Wait()
-		var tooCommon []string
-		failed := 0
-		for j, n := range all {
+		for j, n := range names {
+			if n.pattern != nil {
+				u.ChangedLookedUp++
+			} else {
+				u.LookedUp++
+			}
 			switch {
-			case errs[j] != nil:
-				failed++
 			case common[j]:
 				tooCommon = append(tooCommon, n.shown())
 			case found[j] != nil && n.pattern != nil:
@@ -521,67 +549,159 @@ func (e *Engine) checkUpgrades(ctx context.Context, in Input, res *Result, files
 				u.StillUsed = append(u.StillUsed, *found[j])
 			}
 		}
-		if failed > 0 {
-			why = append(why, plural(failed, "lookup", "lookups")+" failed")
-		}
-		if len(tooCommon) > 0 {
-			why = append(why, "too common to look up: "+strings.Join(tooCommon, ", "))
-		}
-		u.Note = strings.Join(why, "; ")
-		if len(u.StillUsed)+len(u.ChangedUsed) > 0 {
-			notes[u.Path] += upgradeNote(*u, min(maxUpgradeTokens, max(e.Limits.CrossFile.MaxTokens, 1)))
-		}
 	}
-	return notes
+	if u.NotDone = len(undone); u.NotDone > 0 {
+		log := l.e.Logger
+		if log == nil {
+			log = slog.Default()
+		}
+		log.Warn("major-upgrade lookups not done", "library", u.Library, "not_done", len(undone), "of", len(all), "error", firstErr)
+		reason := "the search failed"
+		if errors.Is(firstErr, context.DeadlineExceeded) {
+			reason = "time limit"
+		}
+		if l.res.continues {
+			reason += ", left for the next review"
+		}
+		why = append(why, fmt.Sprintf("%d of %s not done: %s", len(undone), plural(len(all), "lookup", "lookups"), reason))
+		l.res.undone = append(l.res.undone, newUndoneLookups(*u, undone, fold))
+	}
+	if len(tooCommon) > 0 {
+		why = append(why, "too common to look up: "+strings.Join(tooCommon, ", "))
+	}
+	u.Note = strings.Join(why, "; ")
+	if len(u.StillUsed)+len(u.ChangedUsed) > 0 {
+		l.notes[u.Path] += upgradeNote(*u, min(maxUpgradeTokens, max(l.e.Limits.CrossFile.MaxTokens, 1)))
+	}
+}
+
+// firstError is a, or b without one.
+func firstError(a, b error) error {
+	if a != nil {
+		return a
+	}
+	return b
 }
 
 // shown is the name as the reader sees it.
 func (n removedName) shown() string { return firstNonEmpty(n.label, n.name) }
 
-// findRemovedAPI finds the lines that use n; nil when there are none.
-// common: found too often to look through. fold ignores case.
-func findRemovedAPI(ctx context.Context, in Input, fc *fileCache, changed map[string]bool, library string, n removedName, fold bool) (api *RemovedAPI, common bool, err error) {
-	re := n.pattern
-	var opens *regexp.Regexp // the start of a call that goes on in the next lines
+// nameUse tells the uses of a name from other lines that have the word.
+type nameUse struct {
+	re    *regexp.Regexp
+	opens *regexp.Regexp // the start of a call that goes on in the next lines
+	fold  bool           // ignores case
+}
+
+func newNameUse(n removedName, fold bool) nameUse {
+	u := nameUse{re: n.pattern, fold: fold || n.pattern != nil && strings.HasPrefix(n.pattern.String(), "(?i)")}
 	flags := ""
-	if fold || re != nil && strings.HasPrefix(re.String(), "(?i)") {
-		fold, flags = true, "(?i)"
+	if u.fold {
+		flags = "(?i)"
 	}
-	if re != nil {
-		opens = regexp.MustCompile(flags + `\b` + n.name + `\s*\([^()]*$`)
-	} else {
-		pat := `\b` + n.name + `\b`
-		if n.member {
-			pat = `(?:\.|->|::)\s*` + n.name + `\b`
+	if u.re != nil {
+		u.opens = regexp.MustCompile(flags + `\b` + n.name + `\s*\([^()]*$`)
+		return u
+	}
+	pat := `\b` + n.name + `\b`
+	if n.member {
+		pat = `(?:\.|->|::)\s*` + n.name + `\b`
+	}
+	u.re = regexp.MustCompile(flags + pat)
+	return u
+}
+
+// find looks up names with one search: for each its uses (nil: none), and
+// whether it is found too often to look through. fold ignores case. An error
+// means that some uses can be missing, of any name.
+func (l *apiLookup) find(ctx context.Context, library string, names []removedName, fold bool) (found []*RemovedAPI, common []bool, err error) {
+	uses := make([]nameUse, len(names))
+	matches := make([][]Match, len(names))
+	common = make([]bool, len(names))
+	byWord := map[string][]int{} // in lower case; several calls can have one name
+	var words []string
+	grepFold := false
+	for j, n := range names {
+		uses[j] = newNameUse(n, fold)
+		grepFold = grepFold || uses[j].fold
+		if !slices.Contains(words, n.name) {
+			words = append(words, n.name)
 		}
-		re = regexp.MustCompile(flags + pat)
+		w := strings.ToLower(n.name)
+		byWord[w] = append(byWord[w], j)
 	}
-	matches, more, err := in.Search.GrepFunc(ctx, n.name, fold, upgradeGrepLimit, func(m Match) bool {
-		if len(m.Text) > 500 || !re.MatchString(m.Text) && (opens == nil || !opens.MatchString(m.Text)) {
-			return false
+	paths := map[string]bool{} // whether a use there counts
+	counts := func(p string) bool {
+		ok, done := paths[p]
+		if !done {
+			ext := path.Ext(p)
+			ok = ext != ".md" && ext != ".txt" && ext != ".rst" && usable(&l.in.Repo, p) && (!l.in.SearchAtBase || !l.changed[p]) && !ownCopy(p, library)
+			paths[p] = ok
+		}
+		return ok
+	}
+	left := len(names) // the names not found too often so far
+	err = l.in.Search.GrepWords(ctx, words, grepFold, func(m Match) bool {
+		if len(m.Text) > 500 {
+			return true
 		}
 		if t := strings.TrimSpace(m.Text); strings.HasPrefix(t, "//") || strings.HasPrefix(t, "*") || strings.HasPrefix(t, "/*") || strings.HasPrefix(t, "#") {
-			return false
+			return true
 		}
-		if ext := path.Ext(m.Path); ext == ".md" || ext == ".txt" || ext == ".rst" {
-			return false
+		seen := map[int]bool{}
+		for _, w := range wordRe.FindAllString(m.Text, -1) {
+			for _, j := range byWord[strings.ToLower(w)] {
+				if seen[j] || common[j] || !uses[j].fold && w != names[j].name {
+					continue
+				}
+				seen[j] = true
+				if u := uses[j]; !u.re.MatchString(m.Text) && (u.opens == nil || !u.opens.MatchString(m.Text)) || !counts(m.Path) {
+					continue
+				}
+				if len(matches[j]) == upgradeGrepLimit {
+					common[j], matches[j] = true, nil
+					left--
+					continue
+				}
+				matches[j] = append(matches[j], m)
+			}
 		}
-		return usable(&in.Repo, m.Path) && (!in.SearchAtBase || !changed[m.Path]) && !ownCopy(m.Path, library)
+		return left > 0
 	})
-	if err != nil || more {
-		return nil, more, err
+	if err != nil {
+		return nil, nil, err
 	}
+	found = make([]*RemovedAPI, len(names))
+	sem := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+	for j, n := range names {
+		wg.Go(func() {
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			found[j] = l.pickUses(ctx, n, uses[j].re, matches[j])
+		})
+	}
+	wg.Wait()
+	if ctx.Err() != nil { // files may not have been read
+		return nil, nil, ctx.Err()
+	}
+	return found, common, nil
+}
+
+// pickUses picks the uses of n to show among the lines found; nil when none
+// is one.
+func (l *apiLookup) pickUses(ctx context.Context, n removedName, re *regexp.Regexp, matches []Match) *RemovedAPI {
 	var uses []Match
 	for _, m := range matches {
-		if re.MatchString(m.Text) || matchesAcross(re, fc.lines(ctx, m.Path), m.Line) {
+		if re.MatchString(m.Text) || matchesAcross(re, l.reader.lines(ctx, m.Path), m.Line) {
 			uses = append(uses, m)
 		}
 	}
 	if len(uses) == 0 {
-		return nil, false, nil
+		return nil
 	}
 	sort.SliceStable(uses, func(i, j int) bool { return !isTest(uses[i].Path) && isTest(uses[j].Path) })
-	api = &RemovedAPI{Name: n.shown(), Replacement: n.replacement, Change: n.change, Total: len(uses)}
+	api := &RemovedAPI{Name: n.shown(), ident: n.name, Replacement: n.replacement, Change: n.change, Total: len(uses)}
 	// One per file first, so that every file that breaks is named.
 	picked := map[int]bool{}
 	files := map[string]bool{}
@@ -592,7 +712,7 @@ func findRemovedAPI(ctx context.Context, in Input, fc *fileCache, changed map[st
 			}
 			picked[i], files[m.Path] = true, true
 			api.Uses = append(api.Uses, fmt.Sprintf("%s:%d", m.Path, m.Line))
-			api.texts = append(api.texts, useSnippet(fc.lines(ctx, m.Path), m, n))
+			api.texts = append(api.texts, useSnippet(l.reader.lines(ctx, m.Path), m, n))
 		}
 	}
 	for i, m := range uses {
@@ -600,7 +720,7 @@ func findRemovedAPI(ctx context.Context, in Input, fc *fileCache, changed map[st
 			api.more = append(api.more, fmt.Sprintf("%s:%d", m.Path, m.Line))
 		}
 	}
-	return api, false, nil
+	return api
 }
 
 // matchesAcross reports whether re matches from line on into the lines
