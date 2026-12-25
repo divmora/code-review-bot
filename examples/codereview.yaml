@@ -67,7 +67,7 @@ allow_repo_model: false
 review:
   concurrency: 4            # parallel LLM calls per review
   batch_tokens: 40000       # estimated prompt tokens per LLM call
-  max_files: 150            # larger PRs are not auto-reviewed
+  max_files: 150            # files per review: a larger PR gets its riskiest files first, the next review continues
   full_file_max_lines: 800  # files up to this size are sent whole for context
   context_lines: 60         # larger files: this many lines around each change
   verify: true              # second pass: drop false positives, ask questions, add missed major issues

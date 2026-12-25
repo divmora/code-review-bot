@@ -548,7 +548,7 @@ func TestNoDescriptionBlockWhenNothingReviewed(t *testing.T) {
 	r := newRunner(t, "http://127.0.0.1:1")
 	client := vcs.NewGitHub(srv.URL, vcs.StaticToken("t"))
 	ref := vcs.Ref{Platform: vcs.GitHub, Host: "github.com", Repo: "o/r", Number: 7}
-	r.updatePR(context.Background(), client, ref, &review.Result{TooLarge: true, Summary: "too many files"}, "codereview", "@codereview summary", "@codereview", true)
+	r.updatePR(context.Background(), client, ref, &review.Result{Summary: "too many files", Skipped: []review.SkippedFile{{Path: "a.go", Reason: review.SkipOverLimit}}}, "codereview", "@codereview summary", "@codereview", true)
 	r.updatePR(context.Background(), client, ref, &review.Result{Summary: "nothing new"}, "codereview", "@codereview summary", "@codereview", true)
 	if len(gh.prPatches) != 0 {
 		t.Errorf("the description must not change when nothing was reviewed: %v", gh.prPatches)

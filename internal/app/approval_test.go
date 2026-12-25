@@ -60,7 +60,7 @@ func TestApprovalDecide(t *testing.T) {
 		{"no scores for the security check", Approval{Block: review.Major, MinSecurity: 50}, reviewed(review.Result{}), verdictUnknown},
 		{"partial review", Approval{Block: review.Major}, reviewed(review.Result{Errors: []string{"batch 2 failed"}}), verdictUnknown},
 		{"partial, but a blocker found", Approval{Block: review.Major}, reviewed(review.Result{Errors: []string{"x"}, Findings: []review.Finding{f(review.Major, "")}}), verdictBlock},
-		{"too large", Approval{Block: review.Major}, reviewed(review.Result{TooLarge: true}), verdictUnknown},
+		{"more files than max_files", Approval{Block: review.Major}, reviewed(review.Result{Skipped: []review.SkippedFile{{Path: "a.go", Reason: review.SkipOverLimit}}}), verdictUnknown},
 		{"nothing reviewed", Approval{Block: review.Major}, &review.Result{}, verdictUnknown},
 		// Issue #20: a change can hide in a file the review skips.
 		{"a deletion too large to judge", Approval{Block: review.Major}, reviewed(review.Result{Skipped: []review.SkippedFile{{Path: "auth/check.go", Reason: review.SkipDeletionTooLarge}}}), verdictUnknown},
@@ -139,7 +139,7 @@ func TestRunnerApprove(t *testing.T) {
 	}
 	// Issue #22: after an approval, a new head the review can't judge (too
 	// large, a batch failed) loses it, so it can't carry unreviewed code.
-	tooLarge := &review.Result{TooLarge: true}
+	tooLarge := &review.Result{Reviewed: []string{"a.go"}, Skipped: []review.SkippedFile{{Path: "b.go", Reason: review.SkipOverLimit}}}
 	host = &stubApprover{approved: true}
 	if got, reason := r.approve(ctx, host, pr, tooLarge, rule, "codereview", false); got != ApprovalWithdrawn || host.approved ||
 		!strings.Contains(reason, "wasn't fully reviewed") || !strings.Contains(host.messages[0], "withdrew its approval") {

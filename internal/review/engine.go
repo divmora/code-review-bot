@@ -190,8 +190,14 @@ type Result struct {
 	// CrossChecked counts findings that said something was missing
 	// although another changed file adds it, and that verification did not
 	// judge: they are posted as questions (issue #79).
-	CrossChecked int  `json:"cross_checked,omitempty"`
-	TooLarge     bool `json:"too_large,omitempty"`
+	CrossChecked int `json:"cross_checked,omitempty"`
+	// Coverage is how much of the PR has been reviewed so far. Files over
+	// max_files are in Skipped (issue #137).
+	Coverage *Coverage `json:"coverage,omitempty"`
+	// ChangedLinesOnly are the reviewed files of a large PR of which the
+	// model saw just the changed lines: at least minSameEdit files make the
+	// same edit.
+	ChangedLinesOnly []string `json:"changed_lines_only,omitempty"`
 	// Diagram is the flow diagram (issue #34; nil when none was drawn),
 	// DiagramNote why none was, and DiagramUsage its tokens (also counted
 	// in Usage).
@@ -231,6 +237,15 @@ type Result struct {
 	open []PrevFinding
 	// deletions is State.Deletions for the next review.
 	deletions []string
+	// left are the files over max_files.
+	left []*diff.File
+	// covered and pending are State.Covered and State.Pending.
+	covered map[string]string
+	pending int
+	// maxFiles is the limit the review ran with; continues says that the
+	// next review takes the files this one left out.
+	maxFiles  int
+	continues bool
 }
 
 // allFindings are the new, overflow and repeated findings: everything still
@@ -258,6 +273,11 @@ type Input struct {
 	// PrevDeletions are the deletion-only files an earlier review read in
 	// full; the others are reviewed even when OnlyPaths leaves them out.
 	PrevDeletions map[string]bool
+	// PrevCovered are the files earlier reviews read, with the commit each
+	// was read at, still as it was then unless OnlyPaths has it. A file
+	// missing here is reviewed even when OnlyPaths leaves it out. nil:
+	// unknown (older summaries), all of them were read.
+	PrevCovered map[string]string
 	// Known fingerprints of comments already on the PR.
 	Known map[string]bool
 	// Guidelines are repository guideline files (AGENTS.md and similar).
@@ -321,7 +341,8 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 	if log == nil {
 		log = slog.Default()
 	}
-	res := &Result{FileSummaries: map[string]string{}, Model: e.LLM.Name(), Profile: profileName(in.Repo)}
+	res := &Result{FileSummaries: map[string]string{}, Model: e.LLM.Name(), Profile: profileName(in.Repo), maxFiles: e.Limits.MaxFiles,
+		continues: in.Repo.AutoReview.Incremental == nil || *in.Repo.AutoReview.Incremental}
 	calls := &callLog{}
 	ctx = withCallLog(ctx, calls)
 	defer func() {
@@ -337,7 +358,7 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 		res.Guidelines = append(res.Guidelines, g.Path)
 	}
 
-	var files, removals []*diff.File
+	var files, removals, all []*diff.File // all: the reviewable files that don't only remove lines
 	byPath := map[string]*diff.File{}
 	for i := range in.Files {
 		f := &in.Files[i]
@@ -346,14 +367,14 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 			continue
 		}
 		removal := onlyRemoves(f)
-		if in.OnlyPaths != nil && !in.OnlyPaths[f.Path] && (!removal || in.deletionSettled(f.Path)) {
-			if removal {
-				res.deletions = append(res.deletions, f.Path)
-			}
-			res.Unchanged = append(res.Unchanged, f.Path)
-			if s, ok := in.PrevFileSummaries[f.Path]; ok {
-				res.FileSummaries[f.Path] = s
-			}
+		settled := in.PrevCovered == nil || in.PrevCovered[f.Path] != ""
+		if removal {
+			settled = in.deletionSettled(f.Path)
+		} else {
+			all = append(all, f)
+		}
+		if in.OnlyPaths != nil && !in.OnlyPaths[f.Path] && settled {
+			res.keepReviewed(in, f)
 			continue
 		}
 		if removal {
@@ -362,18 +383,30 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 		}
 		files = append(files, f)
 	}
-	if len(files) > e.Limits.MaxFiles {
-		res.TooLarge = true
-		res.Summary = fmt.Sprintf("This pull request changes %d reviewable files, above the limit of %d, so it was not reviewed automatically. Split it up, narrow `path_filters`, or ask for a review of specific files.", len(files), e.Limits.MaxFiles)
-		e.keepOpen(res, in)
-		res.Duration = time.Since(start)
-		return res, nil
+	// Above max_files the riskiest files are reviewed now and the others are
+	// left for the next review; until then they keep the bot from approving.
+	picked := selectFiles(files, all, in.OnlyPaths, e.Limits.MaxFiles)
+	files = picked.files
+	for _, f := range picked.left {
+		if in.PrevCovered[f.Path] != "" && !in.OnlyPaths[f.Path] {
+			// The same commit again: what an earlier review read of it counts.
+			res.keepReviewed(in, f)
+			continue
+		}
+		res.left = append(res.left, f)
+		res.Skipped = append(res.Skipped, SkippedFile{f.Path, SkipOverLimit})
 	}
 	// Deletions get what is left of max_files and a token budget of their
 	// own, so a mass deletion doesn't cost the rest of the PR its review.
 	whole := slices.Clone(files)
 	removed, shortened, tooMany := e.admitRemovals(removals, e.Limits.MaxFiles-len(files))
-	res.Skipped = append(res.Skipped, tooMany...)
+	for _, s := range tooMany {
+		if i := slices.IndexFunc(removals, func(f *diff.File) bool { return f.Path == s.Path }); !in.OnlyPaths[s.Path] && in.deletionSettled(s.Path) {
+			res.keepReviewed(in, removals[i])
+			continue
+		}
+		res.Skipped = append(res.Skipped, s)
+	}
 	for _, f := range removed {
 		whole = append(whole, f)
 		if s := shortened[f.Path]; s != nil {
@@ -389,15 +422,17 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 		if len(res.Unchanged) > 0 {
 			res.Summary = "No new reviewable changes since the last review."
 		}
+		res.cover(in, nil)
 		e.checkReplies(ctx, res, &in)
 		e.keepOpen(res, in)
 		res.Duration = time.Since(start)
 		return res, nil
 	}
 
-	// Deterministic secret scan first.
+	// Deterministic secret scan first, also of the files over max_files.
 	var findings []Finding
-	for _, f := range files {
+	everything := slices.Concat(files, res.left)
+	for _, f := range everything {
 		findings = append(findings, scanSecrets(f)...)
 	}
 
@@ -407,13 +442,13 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 		res.CrossFile = xf.stats
 	}
 	notes := removalNotes(whole, shortened, xf)
-	for p, n := range e.checkUpgrades(ctx, in, res, files) {
+	for p, n := range e.checkUpgrades(ctx, in, res, everything) {
 		notes[p] += n
 	}
 	for p, n := range e.constantNotes(ctx, in, files, contents) {
 		notes[p] += n
 	}
-	units := e.buildUnits(in, files, contents, notes)
+	units := e.buildUnits(in, files, contents, notes, picked.compact)
 	batches := pack(units, e.Limits.BatchTokens-xf.reserve(e.Limits.BatchTokens), linkGroups(files))
 	for _, b := range batches {
 		seen := map[string]bool{}
@@ -425,11 +460,11 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 
 	system := buildSystem(in.Repo, in.Guidelines)
 	prHeader := changeContext(in, res)
-	if len(batches) > 1 {
+	if len(batches) > 1 || len(res.left) > 0 {
 		// Each batch sees only some files: list them all, so a batch does
 		// not report as missing what another file adds (issue #79). The
 		// list is the same in every batch, which keeps prompt caching.
-		prHeader += manifestBlock(files, nil, batchManifestNote, max(4000, e.Limits.BatchTokens*4/10))
+		prHeader += manifestBlock(everything, nil, batchManifestNote+overLimitNote(len(res.left)), max(4000, e.Limits.BatchTokens*4/10))
 	}
 	// With the shared layout every step starts with the same system prompt
 	// and its batch's PR and diff text (the prefix), so a model that caches
@@ -514,6 +549,7 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 
 	failed := 0 // batches where every pass failed
 	incomplete := map[string]bool{}
+	failedPasses := map[string]map[int]bool{} // per path, the passes that didn't read all of it
 	for j, r := range results {
 		i := j / passes
 		if len(r.fails) > 0 {
@@ -531,6 +567,10 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 			for _, fe := range r.fails {
 				for _, p := range unitPaths(fe.units) {
 					incomplete[p] = true
+					if failedPasses[p] == nil {
+						failedPasses[p] = map[int]bool{}
+					}
+					failedPasses[p][j%passes] = true
 				}
 				res.Errors = append(res.Errors, fmt.Sprintf("%s (%s): %v", firstNonEmpty(fe.label, label), strings.Join(unitPaths(fe.units), ", "), fe.err))
 				log.Error("review batch failed", "batch", firstNonEmpty(fe.label, label), "error", fe.err)
@@ -580,7 +620,17 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 		if onlyRemoves(f) && !incomplete[f.Path] {
 			res.deletions = append(res.deletions, f.Path)
 		}
+		if picked.compact[f.Path] {
+			res.ChangedLinesOnly = append(res.ChangedLinesOnly, f.Path)
+		}
 	}
+	unread := map[string]bool{}
+	for p, ps := range failedPasses {
+		if len(ps) == passes && shortened[p] == nil {
+			unread[p] = true
+		}
+	}
+	res.cover(in, unread)
 
 	kept := e.filter(res, in, findings)
 	if e.Limits.Verify == nil || *e.Limits.Verify {
@@ -603,8 +653,8 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 		}
 		kept = e.filter(res, in, kept) // fingerprints and dedupes findings the verifier added
 	}
-	crossCheckMissing(res, kept, files, xf)
-	crossCheckMissing(res, res.Repeated, files, xf)
+	crossCheckMissing(res, kept, everything, xf)
+	crossCheckMissing(res, res.Repeated, everything, xf)
 	e.rankAndCap(res, in, kept)
 	res.SeverityMix = severityMix(append(append([]Finding{}, res.Findings...), res.Overflow...))
 	e.checkReplies(ctx, res, &in)
@@ -655,11 +705,20 @@ func (e *Engine) fetchContents(ctx context.Context, in Input, files []*diff.File
 	return out
 }
 
-func (e *Engine) buildUnits(in Input, files []*diff.File, contents, notes map[string]string) []unit {
+// buildUnits renders the files for the prompt; of the ones in compact only
+// the changed lines.
+func (e *Engine) buildUnits(in Input, files []*diff.File, contents, notes map[string]string, compact map[string]bool) []unit {
 	budget := e.Limits.BatchTokens
 	var units []unit
 	for _, f := range files {
 		instr := append(in.Repo.InstructionsFor(f.Path), nestedFor(in.Guidelines, f.Path)...)
+		if compact[f.Path] {
+			txt := fileBlock(f, changedLines(f.Hunks), instr, notes[f.Path]+sameEditNote, "")
+			if t := estimateTokens(txt); t <= budget {
+				units = append(units, unit{f, txt, t, f.Hunks, visible{}})
+				continue
+			}
+		}
 		full := fileBlock(f, f.Hunks, instr, notes[f.Path]+e.fileContext(f, contents[f.Path]), "")
 		if t := estimateTokens(full); t <= budget {
 			units = append(units, unit{f, full, t, f.Hunks, e.shown(f, contents[f.Path])})
@@ -1308,7 +1367,12 @@ func (e *Engine) walkthrough(ctx context.Context, res *Result, in Input, files [
 	for _, p := range uniq(paths) {
 		fmt.Fprintf(&b, "- %s (%s): %s\n", p, stats[p], res.FileSummaries[p])
 	}
-	b.WriteString("</files>\n<findings>\n")
+	b.WriteString("</files>\n")
+	if n := len(res.left); n > 0 {
+		fmt.Fprintf(&b, "<not_reviewed>%s more changed, but this review is limited in size and didn't look at them. Say nothing about what they hold, "+
+			"and don't call something the description mentions missing: it may be there.</not_reviewed>\n", plural(n, "file", "files"))
+	}
+	b.WriteString("<findings>\n")
 	for _, f := range res.allFindings() {
 		kind := f.Category
 		if f.Kind == KindQuestion {
@@ -1450,7 +1514,9 @@ func (e *Engine) anchor(res *Result, in Input, reasons map[string]string) {
 	if res.Previous != nil {
 		answered = res.Previous.answeredBy
 	}
-	sameCommit := in.PR != nil && in.PrevScoresSHA != "" && in.PrevScoresSHA == in.PR.HeadSHA
+	// A review that goes on with files the last one left out has new code to
+	// score, though the commit is the same.
+	sameCommit := in.PR != nil && in.PrevScoresSHA != "" && in.PrevScoresSHA == in.PR.HeadSHA && in.IncrementalFrom != in.PR.HeadSHA
 	if sameCommit && len(answered) == 0 {
 		sc := *prev
 		res.Scores = &sc

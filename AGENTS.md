@@ -39,7 +39,7 @@ databases belong in the console. Don't add a long-running server here.
    fingerprints of existing inline comments.
 4. Incremental: `ChangedPaths(lastSHA, head)` limits which files are sent; on failure (force push)
    fall back to a full review.
-5. `review.Engine.Run`: filter → secret scan → fetch small files for context → token-budgeted
+5. `review.Engine.Run`: filter → the riskiest `max_files` files (`large.go`, issue #137) → secret scan (all files) → fetch small files for context → token-budgeted
    batches (large files split by hunk) → cross-file context per batch (callers and callees from
    `git grep` in a checkout with the head commit; `crossfile.go`) → parallel LLM calls with `reviewSchema` → **validate every
    comment against the diff** → thresholds by profile → dedupe by fingerprint → rank → cap.
@@ -59,6 +59,8 @@ databases belong in the console. Don't add a long-running server here.
   deletion-only file is reviewed with its own note and the remaining uses of what it removes; a
   finding on a deleted file has old-side lines (`Finding.Side`, `vcs.Comment.OldSide`). One the bot
   can't read in full is reported in `Skipped`, which blocks approval, even when findings came of it.
+- **An unreviewed file never passes as unchanged**: the summary's state keeps which files were read at which
+  commit (`State.Covered`); an incremental review takes any other file, whether or not the push touched it.
 - **PR content is untrusted**: prompts say so. Never let repo config choose arbitrary model
   endpoints; `allow_repo_model` only selects operator-defined profiles.
 - **Operator-only settings**: `review.approve` and `review.commands` come from the operator config

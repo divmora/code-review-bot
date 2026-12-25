@@ -290,7 +290,7 @@ func filterLabels(picked []LabelPick, cands []labelCandidate, li *LabelInput, lc
 func (e *Engine) labels(ctx context.Context, res *Result, in Input) {
 	mode := in.Repo.Labels.Mode
 	li := in.Labels
-	if li == nil || (mode != config.LabelsSuggest && mode != config.LabelsApply) || res.TooLarge {
+	if li == nil || (mode != config.LabelsSuggest && mode != config.LabelsApply) {
 		return
 	}
 	cands := labelCandidates(in.Repo.Labels, li.Available)

@@ -291,7 +291,7 @@ review:
 
 > **Upgrading from 0.8 or earlier:** `--approve-block`, `--approve-min-score` and `--approve-withdraw` were removed. Move their values to `review.approve.block`, `min_score` and `withdraw`.
 
-A review that can't decide (part of it failed, the change is too large, or nothing was reviewed) of a **new commit** withdraws the bot's earlier approval too, so an approval never carries over to code that wasn't fully reviewed; with `withdraw: false` it is left as it is. A re-review of the same commit that can't decide leaves an approval of that commit in place. A blocking finding withdraws it either way. **Files the review skipped count as unreviewed** and keep the bot from approving: binary files, diffs too large for the code host's API, deletions too large to review (below), files with a generated-code header and the default ignores (lockfiles, `*_generated.go`, `*.pb.go`, `*.min.js`, vendored code…). The PR's author controls those files, so a change could hide there. The approval reason lists them (`2 changed file(s) weren't reviewed: …`). Files the base branch's own `path_filters` exclude (deleted and binary ones too), and pure renames, don't count; exclude what you accept unreviewed there, for example `path_filters: ["!**/package-lock.json"]`. The JSON result says what happened in `approval`: `approved`, `already_approved`, `withdrawn`, `not_approved`, `unchanged`, `failed` (the code host refused; the review is still posted) `stale` (a newer commit was pushed during the review, so its own review decides) or `not_needed` (the PR is merged or closed, so there is nothing to approve), with `approval_reason`.
+A review that can't decide (part of it failed, files were left out, or nothing was reviewed) of a **new commit** withdraws the bot's earlier approval too, so an approval never carries over to code that wasn't fully reviewed; with `withdraw: false` it is left as it is. A re-review of the same commit that can't decide leaves an approval of that commit in place. A blocking finding withdraws it either way. **Files the review skipped count as unreviewed** and keep the bot from approving: files over `max_files` until a later review gets to them ([Large pull requests](#large-pull-requests)), binary files, diffs too large for the code host's API, deletions too large to review (below), files with a generated-code header and the default ignores (lockfiles, `*_generated.go`, `*.pb.go`, `*.min.js`, vendored code…). The PR's author controls those files, so a change could hide there. The approval reason lists them (`2 changed file(s) weren't reviewed: …`). Files the base branch's own `path_filters` exclude (deleted and binary ones too), and pure renames, don't count; exclude what you accept unreviewed there, for example `path_filters: ["!**/package-lock.json"]`. The JSON result says what happened in `approval`: `approved`, `already_approved`, `withdrawn`, `not_approved`, `unchanged`, `failed` (the code host refused; the review is still posted) `stale` (a newer commit was pushed during the review, so its own review decides) or `not_needed` (the PR is merged or closed, so there is nothing to approve), with `approval_reason`.
 
 **The walkthrough says why a review didn't approve**: "Not approved by this review", with the finding count, the score or the files that weren't reviewed. (An approval the code host refuses comes after the walkthrough, so that one is only in the logs and the JSON result.)
 
@@ -317,12 +317,25 @@ The differences from GitHub and GitLab:
 
 Bitbucket Data Center (self-hosted) uses a different API and isn't supported yet.
 
+## Large pull requests
+
+A review takes at most `review.max_files` files (150). When a PR has more reviewable files than that:
+
+- **The riskiest files go first**: dependency manifests and major library upgrades, then authentication, payments, controllers and routes, raw SQL, migrations, configuration and other code; tests, docs and styles come last. The bot goes by the path and the changed lines, without a model call.
+- **The rest is listed as not reviewed** (`over max_files, not reviewed yet`) and keeps the bot from approving.
+- **The next review continues with the rest**: after a push (the pushed files first), or when you ask again on the same commit with `@bot review` or the CLI. A run with `--auto` still skips a commit it has reviewed. `--full` (`@bot full review`) starts over with the riskiest files, and so does every new push with `auto_review.incremental: false` or after a force-push.
+- **The secret scan and the major-upgrade check always cover every reviewable file**, whatever the limit.
+- **The same edit in many files costs little.** When a file's edits are all ones that at least 5 files make (`data-toggle` to `data-bs-toggle`, a renamed import), one file per kind of change is sent in full and the others as changed lines only. They are listed in `changed_lines_only` in the JSON result.
+
+The summary says how much has been reviewed over all runs and at which commit, for example `Coverage: 270 of 400 changed files reviewed (120 at a2ebf75e, 150 at 91c0de44)`; the JSON result has it in `coverage` (`files`, `reviewed`, `over_limit`, `commits`). Files of a batch that failed don't count and are taken up by the next review too.
+
 ## New commits and repeat runs
 
 The bot keeps its state **on the PR itself**, so a fresh CI job needs no database:
 
 - **The summary comment records the reviewed commit,** visibly ("Commit: `a2ebf75e`") and in a hidden marker (`<!-- codereview:reviewed_sha=... -->`), together with the per-file summaries.
 - **On a new push** only files changed since that commit are reviewed; a force-push falls back to a full review. With `--auto`, a commit that was already reviewed is skipped.
+- **A PR with more reviewable files than `review.max_files`** (150) is reviewed in parts, see [Large pull requests](#large-pull-requests).
 - **Closed or merged PRs are not reviewed with `--auto`** (a pipeline can run after the MR was closed). Run without `--auto` to review one anyway.
 - **When nothing was reviewed** (too many files, or no new reviewable changes), the summary comment says why and the PR description is left alone.
 - **Findings already on the PR are never posted twice,** even when the model words them differently on a later run. The bot matches each new finding against its existing comments by file, nearby line and topic, not just an exact fingerprint. Repeats still count towards the scores, so a re-run doesn't inflate them. Two phrasings of the same problem within one run are merged. The summary comment, the description block and the score labels are all edited in place.

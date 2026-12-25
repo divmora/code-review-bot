@@ -81,6 +81,11 @@ type State struct {
 	// count as reviewed in the next incremental review: a deletion that was
 	// skipped (or predates issue #104) must not pass as unchanged.
 	Deletions []string `json:"deletions,omitempty"`
+	// Covered are the files reviewed so far, by the commit they were read
+	// at (see CoveredFiles), and Pending how many the last review left for
+	// the next one: over max_files, or in a batch that failed.
+	Covered []byte `json:"covered,omitempty"`
+	Pending int    `json:"pending,omitempty"`
 }
 
 // summaryScoresRe reads the scores row of an older summary's table.
@@ -122,6 +127,8 @@ type SummaryOptions struct {
 	// NotApproved says why this review doesn't approve the PR; "" when it
 	// does, or when approvals are off.
 	NotApproved string
+	// MaxBytes is the longest comment the code host takes; 0 for no limit.
+	MaxBytes int
 }
 
 // Markers around the bot's block in the PR description.
@@ -204,14 +211,36 @@ func ApplyTitle(current, suggested, placeholder string) (string, bool) {
 var effortLabel = map[int]string{1: "Trivial", 2: "Simple", 3: "Moderate", 4: "Complex", 5: "Very complex"}
 var effortMinutes = map[int]string{1: "~5", 2: "~10", 3: "~20", 4: "~45", 5: "~90"}
 
-// SummaryMarkdown renders the walkthrough comment.
+const (
+	shortRows     = 40 // rows of the changes table when the comment is too long
+	maxSkippedOut = 50 // files over max_files named in the summary
+)
+
+// SummaryMarkdown renders the walkthrough comment. One that would be too
+// long for the code host gets a shorter changes table, then loses the file
+// summaries kept for the next review: never the state that says what was
+// reviewed and what is open.
 func SummaryMarkdown(res *Result, opts SummaryOptions) string {
+	body := summaryMarkdown(res, opts, len(res.Cohorts), true)
+	if opts.MaxBytes > 0 && len(body) > opts.MaxBytes {
+		body = summaryMarkdown(res, opts, shortRows, true)
+	}
+	if opts.MaxBytes > 0 && len(body) > opts.MaxBytes {
+		body = summaryMarkdown(res, opts, shortRows, false)
+	}
+	return body
+}
+
+func summaryMarkdown(res *Result, opts SummaryOptions, rows int, keepSummaries bool) string {
 	var b strings.Builder
 	b.WriteString(vcs.SummaryMarker + "\n")
 	b.WriteString("## Walkthrough\n\n")
 	b.WriteString(strings.TrimSpace(res.Summary) + "\n\n")
 	if opts.Ended != "" {
 		b.WriteString("> [!NOTE]\n> " + opts.Ended + "\n\n")
+	}
+	if s := res.partlyReviewed(); s != "" {
+		b.WriteString("> [!NOTE]\n> **Partly reviewed.** " + s + "\n\n")
 	}
 	if opts.NotApproved != "" {
 		b.WriteString("> [!NOTE]\n> **Not approved by this review:** " + escapeInline(opts.NotApproved) + ".\n\n")
@@ -223,7 +252,7 @@ func SummaryMarkdown(res *Result, opts SummaryOptions) string {
 
 	if len(res.Cohorts) > 0 {
 		b.WriteString("## Changes\n\n| Cohort / File(s) | Summary |\n|---|---|\n")
-		for _, c := range res.Cohorts {
+		for _, c := range res.Cohorts[:min(rows, len(res.Cohorts))] {
 			files := make([]string, len(c.Files))
 			for i, f := range c.Files {
 				files[i] = "`" + escapeCell(f) + "`"
@@ -232,8 +261,14 @@ func SummaryMarkdown(res *Result, opts SummaryOptions) string {
 			if len(c.Files) == 1 && c.Label == c.Files[0] {
 				fmt.Fprintf(&b, "| %s | %s |\n", files[0], escapeCell(c.Summary))
 			} else {
+				if rows < len(res.Cohorts) && len(files) > shortRows {
+					files = append(files[:shortRows], fmt.Sprintf("and %d more", len(files)-shortRows))
+				}
 				fmt.Fprintf(&b, "| **%s**<br>%s | %s |\n", label, strings.Join(files, ", "), escapeCell(c.Summary))
 			}
+		}
+		if n := len(res.Cohorts) - rows; n > 0 {
+			fmt.Fprintf(&b, "| _%s_ | |\n", plural(n, "more row, left out for length", "more rows, left out for length"))
 		}
 		b.WriteString("\n")
 	}
@@ -327,7 +362,9 @@ func SummaryMarkdown(res *Result, opts SummaryOptions) string {
 	b.WriteString("<details>\n<summary>📋 Review details</summary>\n\n")
 	fmt.Fprintf(&b, "- **Model:** `%s`\n", res.Model)
 	if res.HeadSHA != "" {
-		if res.IncrementalOf != "" {
+		if res.IncrementalOf == res.HeadSHA {
+			fmt.Fprintf(&b, "- **Commit:** `%s` (base `%s`), continued with files not reviewed before\n", short(res.HeadSHA), short(res.BaseSHA))
+		} else if res.IncrementalOf != "" {
 			fmt.Fprintf(&b, "- **Commits:** reviewed changes from `%s` to `%s` (incremental)\n", short(res.IncrementalOf), short(res.HeadSHA))
 		} else {
 			fmt.Fprintf(&b, "- **Commit:** `%s` (base `%s`)\n", short(res.HeadSHA), short(res.BaseSHA))
@@ -338,6 +375,12 @@ func SummaryMarkdown(res *Result, opts SummaryOptions) string {
 		fmt.Fprintf(&b, " · unchanged since last review: %d", len(res.Unchanged))
 	}
 	fmt.Fprintf(&b, " · skipped: %d\n", len(res.Skipped))
+	if res.Coverage != nil {
+		fmt.Fprintf(&b, "- **Coverage:** %s\n", res.Coverage)
+	}
+	if n := len(res.ChangedLinesOnly); n > 0 {
+		fmt.Fprintf(&b, "- **Same edit:** %s an edit with many others and got a review of the changed lines only\n", plural(n, "file shares", "files share"))
+	}
 	fmt.Fprintf(&b, "- **Comments:** %d posted", opts.Posted)
 	if res.AlreadyPosted > 0 {
 		fmt.Fprintf(&b, " · %d already posted earlier", res.AlreadyPosted)
@@ -371,8 +414,17 @@ func SummaryMarkdown(res *Result, opts SummaryOptions) string {
 	}
 	if len(res.Skipped) > 0 {
 		b.WriteString("\n<details>\n<summary>Skipped files</summary>\n\n")
+		over := 0
 		for _, s := range res.Skipped {
+			if s.Reason == SkipOverLimit {
+				if over++; over > maxSkippedOut {
+					continue
+				}
+			}
 			fmt.Fprintf(&b, "- `%s` — %s\n", s.Path, s.Reason)
+		}
+		if n := over - maxSkippedOut; n > 0 {
+			fmt.Fprintf(&b, "- and %d more %s\n", n, SkipOverLimit)
 		}
 		b.WriteString("\n</details>\n")
 	}
@@ -400,7 +452,13 @@ func SummaryMarkdown(res *Result, opts SummaryOptions) string {
 	if res.HeadSHA != "" {
 		b.WriteString(vcs.ReviewedSHATag(res.HeadSHA) + "\n")
 	}
-	state := State{FileSummaries: res.FileSummaries, Findings: res.open, Diagram: res.Diagram, Labels: res.LabelState, Deletions: res.deletions}
+	state := State{FileSummaries: res.FileSummaries, Findings: res.open, Diagram: res.Diagram, Labels: res.LabelState, Deletions: res.deletions, Pending: res.pending}
+	if !keepSummaries {
+		state.FileSummaries = nil
+	}
+	if res.covered != nil {
+		state.Covered = encodeCovered(res.covered)
+	}
 	if res.Scores != nil {
 		state.Scores, state.ScoresSHA, state.OpenFindings = res.Scores, res.HeadSHA, OpenFindings(res.scoreFindings())
 	} else if c := res.carry; c != nil {
@@ -440,6 +498,9 @@ func Markdown(res *Result) string {
 	var b strings.Builder
 	b.WriteString("# Code review\n\n")
 	b.WriteString(strings.TrimSpace(res.Summary) + "\n\n")
+	if s := res.partlyReviewed(); s != "" {
+		b.WriteString("**Partly reviewed.** " + s + "\n\n")
+	}
 	if res.Scores != nil {
 		fmt.Fprintf(&b, "| Quality | Security | Maintainability |\n|:---:|:---:|:---:|\n| %s | %s | %s |\n\n",
 			scoreCell(res.Scores.Quality), scoreCell(res.Scores.Security), scoreCell(res.Scores.Maintainability))
@@ -537,6 +598,9 @@ func Text(res *Result, color bool) string {
 			}
 		}
 		b.WriteString("\n")
+	}
+	if s := res.partlyReviewed(); s != "" {
+		b.WriteString(paint("33", "partly reviewed: ") + s + "\n")
 	}
 	for _, c := range res.Replies {
 		fmt.Fprintf(&b, "%s\n", paint("2", fmt.Sprintf("reply to %s:%d %s: %s. %s", c.Path, c.Line, c.Title, c.outcome(), c.Reason)))

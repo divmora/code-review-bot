@@ -219,8 +219,8 @@ func TestDeletionsShareMaxFiles(t *testing.T) {
 	lim := limits()
 	lim.MaxFiles = 3
 	res, _ := runScripted(t, lim, deletionInput(t, files...), "", "")
-	if res.TooLarge || len(res.Reviewed) != 3 || res.Reviewed[0] != "main.go" || len(res.Skipped) != 3 || res.Skipped[0].Reason != SkipTooManyDeletions {
-		t.Errorf("too large %v, reviewed %v, skipped %v", res.TooLarge, res.Reviewed, res.Skipped)
+	if len(res.Reviewed) != 3 || res.Reviewed[0] != "main.go" || len(res.Skipped) != 3 || res.Skipped[0].Reason != SkipTooManyDeletions {
+		t.Errorf("reviewed %v, skipped %v", res.Reviewed, res.Skipped)
 	}
 }
 

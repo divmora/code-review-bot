@@ -555,7 +555,7 @@ func (e *Engine) drawDiagram(ctx context.Context, pr *vcs.PR, files []diff.File,
 // warning: the walkthrough and scores are unaffected.
 func (e *Engine) diagram(ctx context.Context, res *Result, in Input) {
 	mode := DiagramMode(in.Repo)
-	if mode == DiagramOff || res.TooLarge {
+	if mode == DiagramOff {
 		return
 	}
 	if in.PrevDiagram != nil && in.IncrementalFrom != "" && !diagramChanged(in.PrevDiagram, res.Reviewed) {
