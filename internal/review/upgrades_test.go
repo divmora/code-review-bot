@@ -3,6 +3,10 @@ package review
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -268,7 +272,127 @@ func TestKnownRemovedOnlyForItsVersion(t *testing.T) {
 	in := upgradeInput(t, MapSearch{"a.js": []byte("x.andSelf();\n")})
 	in.Files = []diff.File{patched(t, "package.json", "@@ -7 +7 @@\n-\"jquery\": \"^3.7.1\",\n+\"jquery\": \"^4.0.0\",\n")}
 	res, err := (&Engine{LLM: m, Limits: xfLimits(), Logger: quiet, FindingsOnly: true}).Run(context.Background(), in)
-	if err != nil || len(res.Upgrades) != 1 || res.Upgrades[0].LookedUp != 0 || !strings.Contains(res.Upgrades[0].Note, "named no removed functions") {
+	if err != nil || len(res.Upgrades) != 1 || res.Upgrades[0].LookedUp != 0 || !strings.Contains(res.Upgrades[0].Note, "named no removed or changed functions") {
 		t.Errorf("%v %+v", err, res.Upgrades)
+	}
+}
+
+func laravelInput(t *testing.T, to string, repo CodeSearch) Input {
+	in := upgradeInput(t, nil)
+	in.Files = []diff.File{patched(t, "composer.json", "@@ -7 +7 @@\n-        \"laravel/framework\": \"^9.0\",\n+        \"laravel/framework\": \""+to+"\",\n")}
+	in.Search = repo
+	return in
+}
+
+func runUpgrade(t *testing.T, m *upgradeLLM, in Input) *Result {
+	t.Helper()
+	res, err := (&Engine{LLM: m, Limits: xfLimits(), Logger: quiet, FindingsOnly: true}).Run(context.Background(), in)
+	if err != nil || len(res.Upgrades) != 1 {
+		t.Fatalf("%v, upgrades %+v", err, res.Upgrades)
+	}
+	return res
+}
+
+func usesOf(apis []RemovedAPI) string {
+	var out []string
+	for _, a := range apis {
+		out = append(out, a.Name+" "+strings.Join(a.Uses, " "))
+	}
+	return strings.Join(out, "; ")
+}
+
+// Issue #139: Laravel 10 no longer turns DB::raw() into a string. Which calls
+// break was checked by running them on Laravel 9, 10 and 12.
+func TestLaravelExpressions(t *testing.T) {
+	for _, c := range []struct{ code, want10, want12 string }{
+		{`DB::select(DB::raw('select 1'));`, "DB::select(DB::raw())", "same"},
+		{`DB::Select( \DB::Raw("select 1"));`, "DB::select(DB::raw())", "same"},
+		{`\Illuminate\Support\Facades\DB::statement(\Illuminate\Support\Facades\DB::raw('x'));`, "DB::statement(DB::raw())", "same"},
+		{`DB::connection('b')->update(DB::raw($sql));`, "DB::update(DB::raw())", "same"},
+		{`DB::select(new Expression('select 1'));`, "DB::select(DB::raw())", "same"},
+		{"$rows = DB::select(\n    DB::raw('select 1')\n);", "DB::select(DB::raw())", "same"},
+		{`$q->orderByRaw(DB::raw('a desc'));`, "orderByRaw(DB::raw())", ""},
+		{`$q->havingRaw(DB::raw('a > 1'));`, "havingRaw(DB::raw())", "same"},
+		{`$sql = 'select ' . DB::raw('1');`, "DB::raw() used as a string", "same"},
+		{`$sql = (string) DB::raw('1');`, "DB::raw() used as a string", "same"},
+
+		{`$q->select('id', DB::raw('1 as a'))->where(DB::raw('a'), 1);`, "", ""},
+		{`$q->select(DB::raw('1 as a'));`, "", ""},
+		{`$q->selectRaw(DB::raw('a'))->groupByRaw(DB::raw('a'))->whereRaw(DB::raw('a'));`, "", ""},
+		{`DB::select('select 1');`, "", ""},
+		{"DB::select($sql);\n$q->addSelect(DB::raw('a'));", "", ""},
+		{`$q->select(...$cols, ...DB::raw('a'));`, "", ""},
+		{`// DB::select(DB::raw('select 1'));`, "", ""},
+	} {
+		if c.want12 == "same" {
+			c.want12 = c.want10
+		}
+		for to, want := range map[string]string{"^10.0": c.want10, "^12.0": c.want12} {
+			res := runUpgrade(t, &upgradeLLM{answer: `{"libraries":[]}`}, laravelInput(t, to, MapSearch{"app/A.php": []byte("<?php\n" + c.code)}))
+			if want != "" {
+				want += " app/A.php:2"
+			}
+			if got := usesOf(res.Upgrades[0].ChangedUsed); got != want {
+				t.Errorf("%s to %s: got %q, want %q", c.code, to, got, want)
+			}
+		}
+	}
+}
+
+// The model names changed calls with a pattern each; only those found are
+// reported, and a pattern that can't be used is noted.
+func TestUpgradeFindsChangedCalls(t *testing.T) {
+	m := &upgradeLLM{answer: `{"libraries":[{"library":"jquery","removed":[],"changed":[
+		{"name":"$.parseJSON","pattern":"\\bparseJSON\\(\\s*(?:''|\"\")","change":"an empty string returned null, now it throws","replacement":"check for it first"},
+		{"name":".offset","pattern":"\\boffset\\(\\)","change":"throws without an element"},
+		{"name":".data","pattern":"(?=x)data","change":"lookahead"},
+		{"name":".load","pattern":"","change":"none"}]}]}`}
+	repo := MapSearch{
+		"js/a.js": []byte("var a = $.parseJSON('');\nvar b = $.parseJSON(text);\nx.data();\ny.andSelf();\n"),
+		"js/b.js": []byte("var c = $.PARSEJSON('');\n"), // JavaScript minds case
+	}
+	res := runUpgrade(t, m, upgradeInput(t, repo))
+	u := res.Upgrades[0]
+	if got := usesOf(u.ChangedUsed); got != "$.parseJSON js/a.js:1" || u.ChangedLookedUp != 2 {
+		t.Errorf("changed %q, looked up %d", got, u.ChangedLookedUp)
+	}
+	if u.Note != "2 changed calls had no usable search pattern" {
+		t.Errorf("note %q", u.Note)
+	}
+	p := m.prompt(reviewSchema)
+	for _, want := range []string{`<changed_call name="$.parseJSON" lines="1" change="an empty string returned null, now it throws" replacement="check for it first">`,
+		`<use at="js/a.js:1">`, `<still_used name="andSelf"`, "still EXIST in the new version"} {
+		if !strings.Contains(p, want) {
+			t.Errorf("prompt lacks %q:\n%s", want, p)
+		}
+	}
+	if md := SummaryMarkdown(res, SummaryOptions{}); !strings.Contains(md, "`andSelf` (js/a.js:4); calls it may break: `$.parseJSON` (js/a.js:1); 2 changed calls had") {
+		t.Errorf("walkthrough:\n%s", md)
+	}
+}
+
+// Most lines with a common name are no match, and don't make it too common.
+// git grep has to agree with the in-memory search.
+func TestChangedCallAmongManyInGit(t *testing.T) {
+	dir := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		if out, err := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@t"}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	src := "<?php\n" + strings.Repeat("$q->select('a');\n", 3*upgradeGrepLimit) + "DB::Select(\n  DB::Raw('x'));\n"
+	for name, content := range map[string]string{"a.php": src, "app.js": "select(" + strings.Repeat("x", 3*maxGrepLine) + ")\n"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("init", "-q")
+	git("add", ".")
+	git("commit", "-qm", "x")
+	res := runUpgrade(t, &upgradeLLM{answer: `{"libraries":[]}`}, laravelInput(t, "^10.0", &GitSearch{Dir: dir, Rev: "HEAD"}))
+	want := fmt.Sprintf("DB::select(DB::raw()) a.php:%d", 3*upgradeGrepLimit+2)
+	if got := usesOf(res.Upgrades[0].ChangedUsed); got != want || res.Upgrades[0].Note != "" {
+		t.Errorf("got %q, want %q, note %q", got, want, res.Upgrades[0].Note)
 	}
 }

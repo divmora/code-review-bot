@@ -315,7 +315,7 @@ func (c *capture) Complete(_ context.Context, req llm.Request) (*llm.Response, e
 	c.mu.Lock()
 	c.prompts = append(c.prompts, req.Messages[0].Content)
 	c.mu.Unlock()
-	return &llm.Response{JSON: json.RawMessage(`{"files":[],"comments":[]}`)}, nil
+	return &llm.Response{JSON: json.RawMessage(`{"files":[],"comments":[],"libraries":[]}`)}, nil
 }
 
 // The case files stand in for the repository: a case whose bug is in a
@@ -342,5 +342,29 @@ func TestRunGivesCrossFileContext(t *testing.T) {
 	if len(c.prompts) == 0 || !strings.Contains(c.prompts[0], `<code path="internal/api/profile.go"`) ||
 		!strings.Contains(c.prompts[0], "u.Name, \"email\": u.Email") {
 		t.Fatalf("prompt lacks the caller:\n%s", strings.Join(c.prompts, "\n---\n"))
+	}
+}
+
+// Issue #139: the reviewer of the Laravel case is shown both calls that break,
+// in a file the diff doesn't touch, without the model naming them.
+func TestLaravelCaseShowsBothCalls(t *testing.T) {
+	cases := Filter(builtinCases(t), []string{"php/major-upgrade-changed-call"})
+	if len(cases) != 1 {
+		t.Fatalf("%d cases", len(cases))
+	}
+	rc, _ := config.ParseRepoConfig(nil, config.RepoConfig{})
+	off := false
+	limits := config.Review{Concurrency: 1, BatchTokens: 40000, MaxFiles: 100, FullFileMaxLines: 800, Verify: &off,
+		CrossFile: config.CrossFile{MaxSymbols: 16, MaxCallSites: 3, MaxTokens: 6000}}
+	m := &capture{}
+	if _, err := Run(context.Background(), []Model{{Name: "fake:capture", Review: m}}, cases, Options{Limits: limits, Repo: rc, Logger: quiet}); err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(m.prompts, "\n")
+	for _, want := range []string{`<changed_call name="DB::select(DB::raw())" lines="1"`, `<use at="app/Http/Controllers/ReportController.php:13">`,
+		`<changed_call name="orderByRaw(DB::raw())" lines="1"`, `<use at="app/Http/Controllers/ReportController.php:23">`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("prompts lack %q", want)
+		}
 	}
 }

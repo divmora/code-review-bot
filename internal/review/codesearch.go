@@ -20,6 +20,9 @@ type CodeSearch interface {
 	// Grep returns lines that contain word as a whole word, at most limit
 	// of them; more reports that there were others.
 	Grep(ctx context.Context, word string, limit int) (matches []Match, more bool, err error)
+	// GrepFunc is Grep for the lines keep accepts; only those count towards
+	// limit. fold ignores case. keep is called for one line at a time.
+	GrepFunc(ctx context.Context, word string, fold bool, limit int, keep func(Match) bool) (matches []Match, more bool, err error)
 	// File returns a file's content.
 	File(ctx context.Context, path string) ([]byte, error)
 }
@@ -53,9 +56,18 @@ func (g *GitSearch) git(ctx context.Context, args ...string) *exec.Cmd {
 
 // Grep runs git grep for word (fixed string, whole word, text files only).
 func (g *GitSearch) Grep(ctx context.Context, word string, limit int) ([]Match, bool, error) {
+	return g.GrepFunc(ctx, word, false, limit, nil)
+}
+
+// GrepFunc is Grep for the lines keep accepts (nil: every line).
+func (g *GitSearch) GrepFunc(ctx context.Context, word string, fold bool, limit int, keep func(Match) bool) ([]Match, bool, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	args := []string{"grep", "-n", "-z", "-I", "-w", "-F", "--no-color", "-e", word}
+	args := []string{"grep", "-n", "-z", "-I", "-w", "-F", "--no-color"}
+	if fold {
+		args = append(args, "-i")
+	}
+	args = append(args, "-e", word)
 	if g.Rev != "" {
 		args = append(args, g.Rev)
 	}
@@ -72,15 +84,18 @@ func (g *GitSearch) Grep(ctx context.Context, word string, limit int) ([]Match, 
 	}
 	var matches []Match
 	more := false
-	sc := bufio.NewScanner(out)
-	sc.Buffer(make([]byte, 64<<10), 1<<20)
+	rd := bufio.NewReaderSize(out, 64<<10)
 	prefix := ""
 	if g.Rev != "" {
 		prefix = g.Rev + ":"
 	}
-	for sc.Scan() {
+	for {
+		line, err := readLine(rd)
+		if err != nil {
+			break // the end; a failed git shows in Wait
+		}
 		// rev:path NUL line NUL text
-		parts := strings.SplitN(sc.Text(), "\x00", 3)
+		parts := strings.SplitN(line, "\x00", 3)
 		if len(parts) != 3 {
 			continue
 		}
@@ -88,12 +103,16 @@ func (g *GitSearch) Grep(ctx context.Context, word string, limit int) ([]Match, 
 		if err != nil {
 			continue
 		}
+		m := Match{Path: strings.TrimPrefix(parts[0], prefix), Line: n, Text: parts[2]}
+		if keep != nil && !keep(m) {
+			continue
+		}
 		if len(matches) == limit {
 			more = true
 			cancel()
 			break
 		}
-		matches = append(matches, Match{Path: strings.TrimPrefix(parts[0], prefix), Line: n, Text: parts[2]})
+		matches = append(matches, m)
 	}
 	err = cmd.Wait()
 	if more {
@@ -107,6 +126,28 @@ func (g *GitSearch) Grep(ctx context.Context, word string, limit int) ([]Match, 
 		return nil, false, fmt.Errorf("git grep: %w: %s", err, strings.TrimSpace(stderr.String()))
 	}
 	return matches, false, nil
+}
+
+// maxGrepLine is how much of a matching line is kept: a bundle can be
+// megabytes on one line.
+const maxGrepLine = 1 << 20
+
+// readLine reads up to the next newline, keeping at most maxGrepLine bytes.
+func readLine(r *bufio.Reader) (string, error) {
+	var b []byte
+	for {
+		part, err := r.ReadSlice('\n')
+		if len(b) < maxGrepLine {
+			b = append(b, part...)
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		if err != nil && len(b) == 0 {
+			return "", err
+		}
+		return strings.TrimSuffix(strings.TrimSuffix(string(b), "\n"), "\r"), nil
+	}
 }
 
 // File reads a file at Rev (or from the working tree).
@@ -150,8 +191,17 @@ func FindGitSearch(ctx context.Context, dir, head, base string) (s *GitSearch, a
 type MapSearch map[string][]byte
 
 // Grep scans the files in path order.
-func (m MapSearch) Grep(_ context.Context, word string, limit int) ([]Match, bool, error) {
-	re, err := regexp.Compile(`\b` + regexp.QuoteMeta(word) + `\b`)
+func (m MapSearch) Grep(ctx context.Context, word string, limit int) ([]Match, bool, error) {
+	return m.GrepFunc(ctx, word, false, limit, nil)
+}
+
+// GrepFunc is Grep for the lines keep accepts (nil: every line).
+func (m MapSearch) GrepFunc(_ context.Context, word string, fold bool, limit int, keep func(Match) bool) ([]Match, bool, error) {
+	pat := `\b` + regexp.QuoteMeta(word) + `\b`
+	if fold {
+		pat = "(?i)" + pat
+	}
+	re, err := regexp.Compile(pat)
 	if err != nil {
 		return nil, false, err
 	}
@@ -166,13 +216,14 @@ func (m MapSearch) Grep(_ context.Context, word string, limit int) ([]Match, boo
 			continue
 		}
 		for i, l := range strings.Split(string(m[p]), "\n") {
-			if !re.MatchString(l) {
+			hit := Match{Path: p, Line: i + 1, Text: l}
+			if !re.MatchString(l) || keep != nil && !keep(hit) {
 				continue
 			}
 			if len(out) == limit {
 				return out, true, nil
 			}
-			out = append(out, Match{Path: p, Line: i + 1, Text: l})
+			out = append(out, hit)
 		}
 	}
 	return out, false, nil
