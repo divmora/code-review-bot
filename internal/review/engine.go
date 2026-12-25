@@ -249,6 +249,10 @@ type Result struct {
 	// next review takes the files this one left out.
 	maxFiles  int
 	continues bool
+	// undone is State.Upgrades, and lateUses the uses found by lookups that
+	// the last review didn't finish.
+	undone   []UndoneLookups
+	lateUses []lateUse
 }
 
 // allFindings are the new, overflow and repeated findings: everything still
@@ -281,6 +285,9 @@ type Input struct {
 	// missing here is reviewed even when OnlyPaths leaves it out. nil:
 	// unknown (older summaries), all of them were read.
 	PrevCovered map[string]string
+	// PrevUpgrades are the major-upgrade lookups the last review didn't
+	// finish.
+	PrevUpgrades []UndoneLookups
 	// Known fingerprints of comments already on the PR.
 	Known map[string]bool
 	// Guidelines are repository guideline files (AGENTS.md and similar).
@@ -360,6 +367,8 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 	for _, g := range in.Guidelines {
 		res.Guidelines = append(res.Guidelines, g.Path)
 	}
+
+	lateNotes := e.finishUpgrades(ctx, &in, res)
 
 	var files, removals, all []*diff.File // all: the reviewable files that don't only remove lines
 	byPath := map[string]*diff.File{}
@@ -451,6 +460,10 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 	for p, n := range e.checkUpgrades(ctx, in, res, everything) {
 		notes[p] += n
 	}
+	for p, n := range lateNotes {
+		notes[p] += n
+	}
+	res.findLateUses(in)
 	for p, n := range e.constantNotes(ctx, in, files, contents) {
 		notes[p] += n
 	}
@@ -1194,7 +1207,7 @@ func (e *Engine) filter(res *Result, in Input, findings []Finding) []Finding {
 	var kept []Finding
 	for _, fp := range order {
 		f := best[fp]
-		if in.Known[fp] || postedBefore(f, in.Existing) {
+		if (in.Known[fp] || postedBefore(f, in.Existing)) && !res.namesLateUse(f) {
 			res.AlreadyPosted++
 			// Still present: not posted again, but it counts for the scores.
 			res.Repeated = append(res.Repeated, f)

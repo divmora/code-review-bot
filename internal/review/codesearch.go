@@ -20,9 +20,10 @@ type CodeSearch interface {
 	// Grep returns lines that contain word as a whole word, at most limit
 	// of them; more reports that there were others.
 	Grep(ctx context.Context, word string, limit int) (matches []Match, more bool, err error)
-	// GrepFunc is Grep for the lines keep accepts; only those count towards
-	// limit. fold ignores case. keep is called for one line at a time.
-	GrepFunc(ctx context.Context, word string, fold bool, limit int, keep func(Match) bool) (matches []Match, more bool, err error)
+	// GrepWords calls each, one line at a time, for the lines that contain
+	// one of words as a whole word, until each returns false. fold ignores
+	// case. After an error some lines are missing.
+	GrepWords(ctx context.Context, words []string, fold bool, each func(Match) bool) error
 	// File returns a file's content.
 	File(ctx context.Context, path string) ([]byte, error)
 }
@@ -51,23 +52,59 @@ var grepExcludes = []string{
 func (g *GitSearch) git(ctx context.Context, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "core.quotePath=false"}, args...)...)
 	cmd.Dir = g.Dir
+	// Searching bytes is faster than UTF-8 characters, and names are ASCII.
+	cmd.Env = append(os.Environ(), "LC_ALL=C")
 	return cmd
 }
 
 // Grep runs git grep for word (fixed string, whole word, text files only).
 func (g *GitSearch) Grep(ctx context.Context, word string, limit int) ([]Match, bool, error) {
-	return g.GrepFunc(ctx, word, false, limit, nil)
+	return grepLimited(ctx, g, word, limit)
 }
 
-// GrepFunc is Grep for the lines keep accepts (nil: every line).
-func (g *GitSearch) GrepFunc(ctx context.Context, word string, fold bool, limit int, keep func(Match) bool) ([]Match, bool, error) {
-	ctx, cancel := context.WithCancel(ctx)
+// grepLimited is CodeSearch.Grep with s.GrepWords.
+func grepLimited(ctx context.Context, s CodeSearch, word string, limit int) (matches []Match, more bool, err error) {
+	err = s.GrepWords(ctx, []string{word}, false, func(m Match) bool {
+		if len(matches) == limit {
+			more = true
+			return false
+		}
+		matches = append(matches, m)
+		return true
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	return matches, more, nil
+}
+
+// anyOf is a pattern that matches each of words.
+func anyOf(words []string) string {
+	quoted := make([]string, len(words))
+	for i, w := range words {
+		quoted[i] = regexp.QuoteMeta(w)
+	}
+	return strings.Join(quoted, "|")
+}
+
+// GrepWords runs one git grep for all words.
+func (g *GitSearch) GrepWords(parent context.Context, words []string, fold bool, each func(Match) bool) error {
+	if len(words) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	args := []string{"grep", "-n", "-z", "-I", "-w", "-F", "--no-color"}
+	args := []string{"grep", "-n", "-z", "-I", "-w", "--no-color"}
 	if fold {
 		args = append(args, "-i")
 	}
-	args = append(args, "-e", word)
+	if len(words) == 1 {
+		args = append(args, "-F", "-e", words[0])
+	} else {
+		// One pattern, not an -e for each word: git looks for every -e again
+		// after each match, which takes many times as long (issue #146).
+		args = append(args, "-E", "-e", anyOf(words))
+	}
 	if g.Rev != "" {
 		args = append(args, g.Rev)
 	}
@@ -75,15 +112,14 @@ func (g *GitSearch) GrepFunc(ctx context.Context, word string, fold bool, limit 
 	cmd := g.git(ctx, args...)
 	out, err := cmd.StdoutPipe()
 	if err != nil {
-		return nil, false, err
+		return err
 	}
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {
-		return nil, false, err
+		return err
 	}
-	var matches []Match
-	more := false
+	stopped := false
 	rd := bufio.NewReaderSize(out, 64<<10)
 	prefix := ""
 	if g.Rev != "" {
@@ -103,29 +139,27 @@ func (g *GitSearch) GrepFunc(ctx context.Context, word string, fold bool, limit 
 		if err != nil {
 			continue
 		}
-		m := Match{Path: strings.TrimPrefix(parts[0], prefix), Line: n, Text: parts[2]}
-		if keep != nil && !keep(m) {
-			continue
-		}
-		if len(matches) == limit {
-			more = true
+		if !each(Match{Path: strings.TrimPrefix(parts[0], prefix), Line: n, Text: parts[2]}) {
+			stopped = true
 			cancel()
 			break
 		}
-		matches = append(matches, m)
 	}
 	err = cmd.Wait()
-	if more {
-		return matches, true, nil
+	if stopped {
+		return nil
 	}
 	var ee *exec.ExitError
 	if errors.As(err, &ee) && ee.ExitCode() == 1 && stderr.Len() == 0 {
-		return nil, false, nil // no match
+		return nil // no match
+	}
+	if err != nil && parent.Err() != nil {
+		return fmt.Errorf("git grep: %w", parent.Err()) // killed: say why
 	}
 	if err != nil {
-		return nil, false, fmt.Errorf("git grep: %w: %s", err, strings.TrimSpace(stderr.String()))
+		return fmt.Errorf("git grep: %w: %s", err, strings.TrimSpace(stderr.String()))
 	}
-	return matches, false, nil
+	return nil
 }
 
 // maxGrepLine is how much of a matching line is kept: a bundle can be
@@ -192,41 +226,41 @@ type MapSearch map[string][]byte
 
 // Grep scans the files in path order.
 func (m MapSearch) Grep(ctx context.Context, word string, limit int) ([]Match, bool, error) {
-	return m.GrepFunc(ctx, word, false, limit, nil)
+	return grepLimited(ctx, m, word, limit)
 }
 
-// GrepFunc is Grep for the lines keep accepts (nil: every line).
-func (m MapSearch) GrepFunc(_ context.Context, word string, fold bool, limit int, keep func(Match) bool) ([]Match, bool, error) {
-	pat := `\b` + regexp.QuoteMeta(word) + `\b`
+// GrepWords scans the files in path order.
+func (m MapSearch) GrepWords(ctx context.Context, words []string, fold bool, each func(Match) bool) error {
+	if len(words) == 0 {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	pat := `\b(?:` + anyOf(words) + `)\b`
 	if fold {
 		pat = "(?i)" + pat
 	}
 	re, err := regexp.Compile(pat)
 	if err != nil {
-		return nil, false, err
+		return err
 	}
 	paths := make([]string, 0, len(m))
 	for p := range m {
 		paths = append(paths, p)
 	}
 	sort.Strings(paths)
-	var out []Match
 	for _, p := range paths {
 		if bytes.IndexByte(m[p], 0) >= 0 {
 			continue
 		}
 		for i, l := range strings.Split(string(m[p]), "\n") {
-			hit := Match{Path: p, Line: i + 1, Text: l}
-			if !re.MatchString(l) || keep != nil && !keep(hit) {
-				continue
+			if re.MatchString(l) && !each(Match{Path: p, Line: i + 1, Text: l}) {
+				return nil
 			}
-			if len(out) == limit {
-				return out, true, nil
-			}
-			out = append(out, hit)
 		}
 	}
-	return out, false, nil
+	return nil
 }
 
 // File returns a file's content.

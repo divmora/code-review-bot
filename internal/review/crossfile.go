@@ -614,6 +614,9 @@ func (c *fileCache) lines(ctx context.Context, path string) []string {
 		return l
 	}
 	data, err := c.search.File(ctx, path)
+	if ctx.Err() != nil {
+		return nil // not read in time; a later caller may have more
+	}
 	if err != nil || strings.IndexByte(string(data), 0) >= 0 {
 		l = nil
 	} else {
