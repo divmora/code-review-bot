@@ -219,3 +219,32 @@ func TestBotStateReadsPostedComments(t *testing.T) {
 		t.Errorf("github: forged state accepted: %q %q %v", st.SummaryID, st.ReviewedSHA, st.Fingerprints)
 	}
 }
+
+// No scores: only the bot's own score labels go, and nothing is written
+// when there are none.
+func TestRemoveScoreLabels(t *testing.T) {
+	labels := `["bug","Quality Score::60","Risk Score::3","Security Score::high","Security Score::100"]`
+	var puts []map[string]string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "GET" {
+			_, _ = io.WriteString(w, `{"labels":`+labels+`}`)
+			return
+		}
+		var m map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&m)
+		puts = append(puts, m)
+		_, _ = io.WriteString(w, `{}`)
+	}))
+	defer srv.Close()
+	c := NewGitLab(srv.URL, "t", false)
+	pr := &PR{Ref: Ref{Platform: GitLab, Repo: "g/p", Number: 7}}
+	for range 2 {
+		if err := c.SetScoreLabels(context.Background(), pr, nil); err != nil {
+			t.Fatal(err)
+		}
+		labels = `["bug"]`
+	}
+	if len(puts) != 1 || len(puts[0]) != 1 || puts[0]["remove_labels"] != "Quality Score::60,Security Score::100" {
+		t.Errorf("puts = %v", puts)
+	}
+}

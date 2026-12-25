@@ -280,3 +280,24 @@ func TestSummaryFitsTheHost(t *testing.T) {
 		t.Error("damaged coverage must be an error")
 	}
 }
+
+// Issue #140: scores that rest on a part of the change say so.
+func TestScoresSayWhatTheyCover(t *testing.T) {
+	scores := `{"summary":"s","cohorts":[],"effort":1,"scores":{"quality":90,"security":90,"maintainability":90}}`
+	in := deletionInput(t, edited(t, "a.go", "a", "b"), edited(t, "b.go", "c", "d"), edited(t, "docs/x.md", "e", "f"))
+	in.Repo.PathFilters = []string{"!docs/**"}
+	for limit, want := range map[int]string{1: "Based on 1 of 2 changed files; the others weren't reviewed.", 2: ""} {
+		lim := limits()
+		lim.MaxFiles = limit
+		fake := &scripted{summary: scores, review: func(llm.Request) (string, error) { return `{"files":[],"comments":[]}`, nil }}
+		res, err := (&Engine{LLM: fake, Limits: lim, Logger: quiet}).Run(context.Background(), in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, md := range []string{SummaryMarkdown(res, SummaryOptions{}), Markdown(res), Text(res, false)} {
+			if want != "" && !strings.Contains(md, want) || want == "" && strings.Contains(md, "Based on") {
+				t.Errorf("limit %d:\n%s", limit, md)
+			}
+		}
+	}
+}

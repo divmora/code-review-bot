@@ -474,6 +474,25 @@ func (r *Result) partlyReviewed() string {
 	return s + "; the next review continues with them."
 }
 
+// scoresCover says that the scores rest on a part of the change only (""
+// when all of it was reviewed). Files the repository excludes and pure
+// renames don't count.
+func (r *Result) scoresCover() string {
+	if r.Scores == nil || r.Coverage == nil {
+		return ""
+	}
+	files := r.Coverage.Files
+	for _, s := range r.Skipped {
+		if !s.Unreviewed() {
+			files--
+		}
+	}
+	if r.Coverage.Reviewed >= files {
+		return ""
+	}
+	return fmt.Sprintf("Based on %d of %s; the others weren't reviewed.", r.Coverage.Reviewed, plural(files, "changed file", "changed files"))
+}
+
 // encodeCovered packs the covered files for the summary's state: grouped by
 // commit and compressed, since a large PR has many long paths.
 func encodeCovered(covered map[string]string) []byte {

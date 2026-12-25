@@ -373,9 +373,15 @@ func (g *GitLabClient) SetScoreLabels(ctx context.Context, pr *PR, scores []Scor
 			g.recolorLabel(ctx, pr.Repo, name, sc.Color)
 		}
 	}
-	body := map[string]string{"add_labels": strings.Join(add, ",")}
+	body := map[string]string{}
+	if len(add) > 0 {
+		body["add_labels"] = strings.Join(add, ",")
+	}
 	if stale := staleScoreLabels(mr.Labels, scores, GitLabScoreLabel); len(stale) > 0 {
 		body["remove_labels"] = strings.Join(stale, ",")
+	}
+	if len(body) == 0 {
+		return nil
 	}
 	_, err := g.r.do(ctx, "PUT", g.mrPath(pr.Ref), body, nil)
 	return err

@@ -87,3 +87,14 @@ func TestOldTooLargeSummaryIsNoReview(t *testing.T) {
 		}
 	}
 }
+
+// A summary from before reviewed files were kept: a file it has no summary
+// for may never have been read.
+func TestOldSummaryCountsOnlySummarisedFiles(t *testing.T) {
+	gh := &fakeGitHub{head: "h1", files: threeFiles, compare: []string{"a.go"}, summaryID: 99,
+		summary: vcs.SummaryMarker + "\n" + vcs.ReviewedSHATag("h0") + "\n" + vcs.StateTag([]byte(`{"file_summaries":{"auth.go":"s"}}`))}
+	out := reviewLimited(t, gh)(Options{})
+	if got := strings.Join(out.Result.Reviewed, " "); got != "a.go c.go" || out.Result.IncrementalOf != "h0" || strings.Join(out.Result.Unchanged, " ") != "auth.go" {
+		t.Errorf("reviewed %s, unchanged %v", got, out.Result.Unchanged)
+	}
+}

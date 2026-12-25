@@ -175,7 +175,8 @@ type Client interface {
 	// React adds an emoji reaction to a top-level comment/note.
 	React(ctx context.Context, pr *PR, commentID string, emoji string) error
 	// SetScoreLabels replaces the PR's score labels (e.g. "Quality Score::85"
-	// on GitLab, "Quality Score: 85" on GitHub) with the given scores.
+	// on GitLab, "Quality Score: 85" on GitHub) with the given scores; no
+	// scores removes them.
 	SetScoreLabels(ctx context.Context, pr *PR, scores []ScoreLabel) error
 	// UpdatePR changes the title and/or description; nil leaves a field as is.
 	UpdatePR(ctx context.Context, pr *PR, title, description *string) error
@@ -230,9 +231,21 @@ func GitLabScoreLabel(name string, v int) string { return fmt.Sprintf("%s Score:
 func GitHubScoreLabel(name string, v int) string { return fmt.Sprintf("%s Score: %d", name, v) }
 
 // staleScoreLabels returns current labels that are score labels for one of
-// the given names but not the wanted value.
+// the given names but not the wanted value; without scores, all of the bot's
+// score labels.
 func staleScoreLabels(current []string, scores []ScoreLabel, label func(string, int) string) []string {
 	var out []string
+	if len(scores) == 0 {
+		for _, l := range current {
+			for _, n := range []string{"Quality", "Security", "Maintainability"} {
+				v, ok := strings.CutPrefix(l, strings.TrimSuffix(label(n, 0), "0"))
+				if _, err := strconv.Atoi(v); ok && err == nil {
+					out = append(out, l)
+				}
+			}
+		}
+		return out
+	}
 	for _, l := range current {
 		for _, s := range scores {
 			prefix := strings.TrimSuffix(label(s.Name, 0), "0")

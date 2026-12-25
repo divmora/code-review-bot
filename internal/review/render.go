@@ -290,6 +290,9 @@ func summaryMarkdown(res *Result, opts SummaryOptions, rows int, keepSummaries b
 	if res.Scores != nil {
 		b.WriteString("## Scores\n\n| Quality | Security | Maintainability |\n|:---:|:---:|:---:|\n")
 		fmt.Fprintf(&b, "| %s | %s | %s |\n\n", scoreCell(res.Scores.Quality), scoreCell(res.Scores.Security), scoreCell(res.Scores.Maintainability))
+		if s := res.scoresCover(); s != "" {
+			b.WriteString("_" + s + "_\n\n")
+		}
 		if len(res.ScoreChanges) > 0 {
 			parts := make([]string, 0, len(res.ScoreChanges))
 			for _, c := range res.ScoreChanges {
@@ -504,6 +507,9 @@ func Markdown(res *Result) string {
 	if res.Scores != nil {
 		fmt.Fprintf(&b, "| Quality | Security | Maintainability |\n|:---:|:---:|:---:|\n| %s | %s | %s |\n\n",
 			scoreCell(res.Scores.Quality), scoreCell(res.Scores.Security), scoreCell(res.Scores.Maintainability))
+		if s := res.scoresCover(); s != "" {
+			b.WriteString("_" + s + "_\n\n")
+		}
 	}
 	all := append(append([]Finding{}, res.Findings...), res.Overflow...)
 	if len(all) == 0 {
@@ -576,7 +582,11 @@ func Text(res *Result, color bool) string {
 			v := sc.Get(n)
 			parts = append(parts, n+" "+paint(bandColor[ScoreBand(v)], fmt.Sprint(v)))
 		}
-		b.WriteString(paint("1", "Scores") + "  " + strings.Join(parts, "  ") + "\n\n")
+		b.WriteString(paint("1", "Scores") + "  " + strings.Join(parts, "  ") + "\n")
+		if s := res.scoresCover(); s != "" {
+			b.WriteString(paint("2", s) + "\n")
+		}
+		b.WriteString("\n")
 	}
 	all := append(append([]Finding{}, res.Findings...), res.Overflow...)
 	if len(all) == 0 {
