@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.27.1](https://github.com/divmora/code-review-bot/compare/v0.27.0...v0.27.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* **review:** read .codereview.yaml from the target branch's current head ([#153](https://github.com/divmora/code-review-bot/issues/153)) ([5f03b38](https://github.com/divmora/code-review-bot/commit/5f03b38baeb130c4934cc519fa15480e77b94c0e)), refs [#152](https://github.com/divmora/code-review-bot/issues/152)
+
 ## [0.27.0](https://github.com/divmora/code-review-bot/compare/v0.26.1...v0.27.0) (2026-12-28)
 
 
