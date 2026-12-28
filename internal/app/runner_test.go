@@ -86,6 +86,15 @@ type fakeGitHub struct {
 	repoConfig    string // added to .codereview.yaml
 }
 
+// configRef is where the repository's settings must be read: main's head,
+// or the PR's base commit once it is merged.
+func (g *fakeGitHub) configRef() string {
+	if g.merged {
+		return "base1"
+	}
+	return "main1"
+}
+
 func (g *fakeGitHub) handler(t *testing.T) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
@@ -124,6 +133,8 @@ func (g *fakeGitHub) handler(t *testing.T) http.Handler {
 			}
 			g.approvals++
 			_, _ = io.WriteString(w, `{}`)
+		case r.Method == "GET" && p == "/repos/o/r/git/ref/heads/main":
+			_, _ = io.WriteString(w, `{"object":{"sha":"main1"}}`)
 		case r.Method == "GET" && p == "/repos/o/r/pulls/7/commits":
 			_, _ = io.WriteString(w, `[{"sha":"head1","commit":{"message":"feat: A panics until B lands"},"parents":[{}]}]`)
 		case r.Method == "GET" && p == "/user":
@@ -135,15 +146,15 @@ func (g *fakeGitHub) handler(t *testing.T) http.Handler {
 			_, _ = fmt.Fprintf(w, `[{"filename":"app.go","status":"modified","patch":%s,"changes":4},{"filename":"go.sum","status":"modified","patch":"@@ -1 +1 @@\n-a\n+b","changes":2}]`, b)
 		case r.Method == "GET" && strings.HasPrefix(p, "/repos/o/r/contents/"):
 			if strings.HasSuffix(p, ".codereview.yaml") {
-				if r.URL.Query().Get("ref") != "base1" {
-					t.Errorf("repo config must be read from the base commit, got ref=%s", r.URL.Query().Get("ref"))
+				if r.URL.Query().Get("ref") != g.configRef() {
+					t.Errorf("repo config must be read from %s, got ref=%s", g.configRef(), r.URL.Query().Get("ref"))
 				}
 				_, _ = io.WriteString(w, "profile: assertive\ninstructions: Never panic in library code.\n"+g.repoConfig)
 				return
 			}
 			if strings.HasSuffix(p, "/AGENTS.md") && !strings.Contains(p, "/contents/app/") {
-				if r.URL.Query().Get("ref") != "base1" {
-					t.Errorf("guidelines must come from the base commit, got ref=%s", r.URL.Query().Get("ref"))
+				if r.URL.Query().Get("ref") != g.configRef() {
+					t.Errorf("guidelines must come from %s, got ref=%s", g.configRef(), r.URL.Query().Get("ref"))
 				}
 				_, _ = io.WriteString(w, "Library code must never panic; return errors.")
 				return
@@ -458,6 +469,8 @@ func TestBitbucketEndToEnd(t *testing.T) {
 		switch {
 		case r.Method == "GET" && p == "/repositories/acme/web/pullrequests/7":
 			_, _ = io.WriteString(w, `{"title":"Add A","description":"adds A","source":{"branch":{"name":"feat"},"commit":{"hash":"1111111111111111111111111111111111111111"}},"destination":{"branch":{"name":"main"},"commit":{"hash":"2222222222222222222222222222222222222222"}},"author":{"nickname":"dev"},"links":{"html":{"href":"https://bitbucket.org/acme/web/pull-requests/7"}}}`)
+		case r.Method == "GET" && p == "/repositories/acme/web/refs/branches/main":
+			_, _ = io.WriteString(w, `{"target":{"hash":"3333333333333333333333333333333333333333"}}`)
 		case r.Method == "GET" && p == "/repositories/acme/web/pullrequests/7/diff":
 			_, _ = io.WriteString(w, "diff --git a/app.go b/app.go\n--- a/app.go\n+++ b/app.go\n"+appPatch)
 		case r.Method == "GET" && strings.HasPrefix(p, "/repositories/acme/web/src/"):
