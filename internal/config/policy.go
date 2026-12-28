@@ -27,6 +27,11 @@ type Approve struct {
 	// Withdraw removes the bot's earlier approval when a review doesn't
 	// pass or can't judge a new commit. Default true.
 	Withdraw *bool `yaml:"withdraw"`
+	// UnusedDeletions lets a deleted file that no model reads (an image, a
+	// minified or vendored file) count as checked when nothing left in the
+	// repository names it (issue #149). A lookup by name misses paths built
+	// at run time, so the default is false.
+	UnusedDeletions *bool `yaml:"unused_deletions"`
 }
 
 // DefaultMinSecurityScore is the security score an approval needs when

@@ -72,6 +72,9 @@ func TestApprovalDecide(t *testing.T) {
 		{"too large for the API", Approval{Block: review.Major}, reviewed(review.Result{Skipped: []review.SkippedFile{{Path: "a.go", Reason: "diff too large for the code host API"}}}), verdictUnknown},
 		{"ignored by default", Approval{Block: review.Major}, reviewed(review.Result{Skipped: []review.SkippedFile{{Path: "x_generated.go", Reason: "ignored by default (lockfile, generated, vendored or asset)"}}}), verdictUnknown},
 		{"excluded by the base branch's path_filters", Approval{Block: review.Major}, reviewed(review.Result{Skipped: []review.SkippedFile{{Path: "yarn.lock", Reason: review.SkipPathFilters}}}), verdictPass},
+		{"unused files deleted, not a review of the rest", Approval{MinSecurity: 50}, &review.Result{Unchanged: []string{"a.go"}, Skipped: []review.SkippedFile{{Path: "a.png", Reason: review.SkipDeletedUnused}}}, verdictUnknown},
+		{"only unused files deleted", Approval{MinSecurity: 50}, &review.Result{Skipped: []review.SkippedFile{{Path: "a.png", Reason: review.SkipDeletedUnused}}}, verdictPass},
+		{"an open finding with unused files deleted", Approval{Block: review.Major}, &review.Result{Carried: []review.Finding{f(review.Major, "")}, Skipped: []review.SkippedFile{{Path: "a.png", Reason: review.SkipDeletedUnused}}}, verdictBlock},
 		{"a pure rename", Approval{Block: review.Major}, reviewed(review.Result{Skipped: []review.SkippedFile{{Path: "b.go", Reason: review.SkipNoTextChanges}}}), verdictPass},
 		{"a blocker beats unreviewed files", Approval{Block: review.Major}, reviewed(review.Result{Findings: []review.Finding{f(review.Major, "")}, Skipped: []review.SkippedFile{{Path: "a.go", Reason: review.SkipDeletionTooLarge}}}), verdictBlock},
 	} {

@@ -59,7 +59,10 @@ databases belong in the console. Don't add a long-running server here.
 - **Deletions are reviewed, never waved through** (`removals.go`, issues #20 and #104): a deleted or
   deletion-only file is reviewed with its own note and the remaining uses of what it removes; a
   finding on a deleted file has old-side lines (`Finding.Side`, `vcs.Comment.OldSide`). One the bot
-  can't read in full is reported in `Skipped`, which blocks approval, even when findings came of it.
+  hasn't read in full is reported in `Skipped`, which blocks approval, even when findings came of it; the
+  next review reads on (`State.DeletionParts`). One no model reads (binary, minified) passes only with
+  `review.approve.unused_deletions` and a complete lookup that finds nothing naming it (`unused.go`, issue #149);
+  when in doubt it blocks.
 - **An unreviewed file never passes as unchanged**: the summary's state keeps which files were read at which
   commit (`State.Covered`); an incremental review takes any other file, whether or not the push touched it.
 - **PR content is untrusted**: prompts say so. Never let repo config choose arbitrary model

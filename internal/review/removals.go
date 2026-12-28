@@ -1,7 +1,10 @@
 package review
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"io"
 	"path"
 	"regexp"
 	"slices"
@@ -20,15 +23,16 @@ import (
 // A deleted file has no new lines: its removed lines are shown with their
 // old line numbers and findings go there (SideOld).
 //
-// A deletion too large for one batch is sent shortened. What the model
-// finds in it counts, but the file is reported as skipped: an approval
-// must not cover removed code nobody read (issue #20).
+// A deletion too large for one review is read in parts: this review takes
+// what fits, and the next one goes on from there (issue #149). What the
+// model finds counts at once, but until all of it was read the file is
+// reported as skipped: an approval must not cover removed code nobody read
+// (issue #20).
 
 const (
-	// removalBatches bounds the deleted code sent in full per review, in
-	// batches (review.batch_tokens each).
-	removalBatches = 3
-	// A shortened deletion shows its first lines only.
+	charsPerToken = 4 // see estimateTokens
+	// What a review reads of a deletion at least, when the others took the
+	// budget (review.deletion_batches).
 	shortRemovalLines = 120
 	shortRemovalChars = 8000
 	// maxRemovedNames bounds the names listed per file.
@@ -45,51 +49,105 @@ func (in Input) deletionSettled(p string) bool {
 	return in.PrevDeletions[p] && !slices.ContainsFunc(in.PrevFindings, func(f PrevFinding) bool { return f.Path == p })
 }
 
-// admitRemovals picks the deletions to review: at most room files, smallest
-// first. Deleted files over the token budget get a shortened copy, by path.
-func (e *Engine) admitRemovals(fs []*diff.File, room int) (kept []*diff.File, shortened map[string]*diff.File, skipped []SkippedFile) {
-	shortened = map[string]*diff.File{}
-	fs = slices.Clone(fs)
-	sort.SliceStable(fs, func(i, j int) bool { return fs[i].DeletedCount() < fs[j].DeletedCount() })
-	budget := removalBatches * e.Limits.BatchTokens
-	for _, f := range fs {
-		if len(kept) >= room {
-			skipped = append(skipped, SkippedFile{f.Path, SkipTooManyDeletions})
-			continue
-		}
-		kept = append(kept, f)
-		if !f.RemovedOnly() {
-			continue // split by hunk like any modified file
-		}
-		if t := estimateTokens(annotated(f, f.Hunks)); t > e.Limits.BatchTokens || t > budget {
-			shortened[f.Path] = shorten(f)
-		} else {
-			budget -= t
-		}
-	}
-	return kept, shortened, skipped
+// ReadPart is how far earlier reviews read a deleted file that doesn't fit
+// in one: its first Lines removed lines. Hash identifies all of them.
+type ReadPart struct {
+	Lines int    `json:"lines"`
+	Hash  string `json:"hash"`
 }
 
-// shorten keeps the first removed lines of f.
-func shorten(f *diff.File) *diff.File {
+// removalPart is what one review reads of a deleted file: the removed lines
+// after the first from, up to to.
+type removalPart struct {
+	file            *diff.File
+	from, to, total int
+	hash            string
+	chars           int
+}
+
+func (p *removalPart) done() bool { return p.to == p.total }
+
+// skipReason says that the file is only read in part, and how far.
+func (p *removalPart) skipReason(continues bool) string {
+	if !continues {
+		return SkipDeletionTooLarge
+	}
+	return fmt.Sprintf("%s; %d of %d lines read, the next review continues", SkipDeletionTooLarge, p.to, p.total)
+}
+
+// admitRemovals picks the deletions to review: at most room files, smallest
+// first. Of the deleted files that don't fit in the token budget, or that an
+// earlier review began, parts has what to read now, by path.
+func (e *Engine) admitRemovals(in Input, fs []*diff.File, room int) (kept []*diff.File, parts map[string]*removalPart, skipped []SkippedFile) {
+	parts = map[string]*removalPart{}
+	fs = slices.Clone(fs)
+	sort.SliceStable(fs, func(i, j int) bool { return fs[i].DeletedCount() < fs[j].DeletedCount() })
+	budget := max(e.Limits.DeletionBatches, 1) * e.Limits.BatchTokens * charsPerToken
+	for _, f := range fs {
+		if len(kept) >= room {
+			skipped = append(skipped, SkippedFile{Path: f.Path, Reason: SkipTooManyDeletions})
+			continue
+		}
+		if !f.RemovedOnly() {
+			kept = append(kept, f) // split by hunk like any modified file
+			continue
+		}
+		p := e.nextPart(f, in.PrevDeletionParts[f.Path], budget)
+		if p.to == p.from {
+			// Its next line alone is more than a prompt takes.
+			skipped = append(skipped, SkippedFile{Path: f.Path, Reason: SkipDeletionTooLarge})
+			continue
+		}
+		budget -= p.chars
+		kept = append(kept, f)
+		if p.from > 0 || !p.done() {
+			parts[f.Path] = p
+		}
+	}
+	return kept, parts, skipped
+}
+
+// nextPart takes the removed lines of f that follow what was read before:
+// as many as fit in budget characters, and at least the first few.
+func (e *Engine) nextPart(f *diff.File, read ReadPart, budget int) *removalPart {
+	sum := sha256.New()
+	p := &removalPart{total: f.DeletedCount()}
+	for _, h := range f.Hunks {
+		for _, l := range h.Lines {
+			_, _ = io.WriteString(sum, l.Text+"\n")
+		}
+	}
+	p.hash = hex.EncodeToString(sum.Sum(nil))[:16]
+	if read.Hash == p.hash && read.Lines > 0 && read.Lines < p.total {
+		p.from = read.Lines
+	}
+	p.to = p.from
 	c := *f
 	c.Hunks = nil
-	lines, chars := 0, 0
+	maxLine := e.Limits.BatchTokens * charsPerToken * 3 / 4
+	i, full := 0, false
 	for _, h := range f.Hunks {
-		n := 0
-		for n < len(h.Lines) && lines < shortRemovalLines && chars+len(h.Lines[n].Text) <= shortRemovalChars {
-			chars += len(h.Lines[n].Text)
-			lines++
-			n++
+		cur := diff.Hunk{Section: h.Section}
+		for _, l := range h.Lines {
+			if i++; i <= p.from || full {
+				continue
+			}
+			n := len(l.Text) + 11 // with its number
+			short := p.to-p.from < shortRemovalLines && p.chars+n <= shortRemovalChars
+			if n > maxLine || (!short && p.chars+n > budget) {
+				full = true
+				continue
+			}
+			p.chars += n
+			p.to++
+			cur.Lines = append(cur.Lines, l)
 		}
-		if n < len(h.Lines) {
-			h.Lines, h.OldLines = h.Lines[:n], n
-			c.Hunks = append(c.Hunks, h)
-			break
+		if len(cur.Lines) > 0 {
+			c.Hunks = append(c.Hunks, finishPiece(cur))
 		}
-		c.Hunks = append(c.Hunks, h)
 	}
-	return &c
+	p.file = &c
+	return p
 }
 
 // annotated renders hunks of f: with old line numbers when f has no others.
@@ -176,8 +234,9 @@ func (cf *crossFile) stillNeeded(f Finding) bool {
 }
 
 // removalNotes is the note for each file the change removes definitions or
-// only removes lines from, by path. files are the whole files, shortened their short copies.
-func removalNotes(files []*diff.File, shortened map[string]*diff.File, xf *crossFile) map[string]string {
+// only removes lines from, by path. files are the whole files, parts what is
+// shown of those read in parts.
+func removalNotes(files []*diff.File, parts map[string]*removalPart, xf *crossFile) map[string]string {
 	out := map[string]string{}
 	for _, f := range files {
 		if !onlyRemoves(f) {
@@ -193,9 +252,12 @@ func removalNotes(files []*diff.File, shortened map[string]*diff.File, xf *cross
 		} else {
 			b.WriteString("- Removed lines have no number: put a finding on the nearest numbered line of the same hunk.\n")
 		}
-		if s := shortened[f.Path]; s != nil {
-			fmt.Fprintf(&b, "- The file is too large to show whole: only the first %d of its %d removed lines are below. Report what these and the\n  names show; do not guess about the rest.\n",
-				s.DeletedCount(), f.DeletedCount())
+		if p := parts[f.Path]; p != nil {
+			shown := fmt.Sprintf("the first %d of its %d removed lines are below", p.to, p.total)
+			if p.from > 0 {
+				shown = fmt.Sprintf("lines %d to %d of its %d removed lines are below, and earlier reviews read the ones before", p.from+1, p.to, p.total)
+			}
+			fmt.Fprintf(&b, "- The file is too large to show whole: only %s. Report what these and the\n  names show; do not guess about the rest.\n", shown)
 		}
 		b.WriteString("</removal_note>\n<removed_names>\n" + xf.removedNames(f.Path) + "</removed_names>\n")
 		out[f.Path] = b.String()

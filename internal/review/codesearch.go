@@ -6,10 +6,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -24,6 +26,11 @@ type CodeSearch interface {
 	// one of words as a whole word, until each returns false. fold ignores
 	// case. After an error some lines are missing.
 	GrepWords(ctx context.Context, words []string, fold bool, each func(Match) bool) error
+	// GrepAll is GrepWords in every text file, the vendored and built ones
+	// too.
+	GrepAll(ctx context.Context, words []string, fold bool, each func(Match) bool) error
+	// Paths lists the files.
+	Paths(ctx context.Context) ([]string, error)
 	// File returns a file's content.
 	File(ctx context.Context, path string) ([]byte, error)
 }
@@ -33,6 +40,8 @@ type Match struct {
 	Path string
 	Line int
 	Text string
+	// Cut: the line is longer than Text.
+	Cut bool
 }
 
 // GitSearch searches a git repository with git grep: at Rev, or the
@@ -88,7 +97,16 @@ func anyOf(words []string) string {
 }
 
 // GrepWords runs one git grep for all words.
-func (g *GitSearch) GrepWords(parent context.Context, words []string, fold bool, each func(Match) bool) error {
+func (g *GitSearch) GrepWords(ctx context.Context, words []string, fold bool, each func(Match) bool) error {
+	return g.grep(ctx, words, fold, grepExcludes, maxGrepLine, each)
+}
+
+// GrepAll runs one git grep for all words, without the excludes.
+func (g *GitSearch) GrepAll(ctx context.Context, words []string, fold bool, each func(Match) bool) error {
+	return g.grep(ctx, words, fold, nil, 16*maxGrepLine, each)
+}
+
+func (g *GitSearch) grep(parent context.Context, words []string, fold bool, excludes []string, maxLine int, each func(Match) bool) error {
 	if len(words) == 0 {
 		return nil
 	}
@@ -108,7 +126,7 @@ func (g *GitSearch) GrepWords(parent context.Context, words []string, fold bool,
 	if g.Rev != "" {
 		args = append(args, g.Rev)
 	}
-	args = append(append(args, "--", "."), grepExcludes...)
+	args = append(append(args, "--", "."), excludes...)
 	cmd := g.git(ctx, args...)
 	out, err := cmd.StdoutPipe()
 	if err != nil {
@@ -126,7 +144,7 @@ func (g *GitSearch) GrepWords(parent context.Context, words []string, fold bool,
 		prefix = g.Rev + ":"
 	}
 	for {
-		line, err := readLine(rd)
+		line, cut, err := readLine(rd, maxLine)
 		if err != nil {
 			break // the end; a failed git shows in Wait
 		}
@@ -139,7 +157,7 @@ func (g *GitSearch) GrepWords(parent context.Context, words []string, fold bool,
 		if err != nil {
 			continue
 		}
-		if !each(Match{Path: strings.TrimPrefix(parts[0], prefix), Line: n, Text: parts[2]}) {
+		if !each(Match{Path: strings.TrimPrefix(parts[0], prefix), Line: n, Text: parts[2], Cut: cut}) {
 			stopped = true
 			cancel()
 			break
@@ -166,22 +184,50 @@ func (g *GitSearch) GrepWords(parent context.Context, words []string, fold bool,
 // megabytes on one line.
 const maxGrepLine = 1 << 20
 
-// readLine reads up to the next newline, keeping at most maxGrepLine bytes.
-func readLine(r *bufio.Reader) (string, error) {
+// readLine reads up to the next newline, keeping about limit bytes; cut
+// reports that there were more.
+func readLine(r *bufio.Reader, limit int) (line string, cut bool, err error) {
 	var b []byte
 	for {
 		part, err := r.ReadSlice('\n')
-		if len(b) < maxGrepLine {
+		if len(b) < limit {
 			b = append(b, part...)
+		} else if len(part) > 0 {
+			cut = true
 		}
 		if errors.Is(err, bufio.ErrBufferFull) {
 			continue
 		}
 		if err != nil && len(b) == 0 {
-			return "", err
+			return "", false, err
 		}
-		return strings.TrimSuffix(strings.TrimSuffix(string(b), "\n"), "\r"), nil
+		return strings.TrimSuffix(strings.TrimSuffix(string(b), "\n"), "\r"), cut, nil
 	}
+}
+
+// Paths lists the files at Rev, or the tracked files that are still in the
+// working tree.
+func (g *GitSearch) Paths(ctx context.Context) ([]string, error) {
+	list := func(args ...string) ([]string, error) {
+		out, err := g.git(ctx, args...).Output()
+		if err != nil {
+			return nil, fmt.Errorf("git %s: %w", args[0], err)
+		}
+		return strings.FieldsFunc(string(out), func(r rune) bool { return r == 0 }), nil
+	}
+	if g.Rev != "" {
+		return list("ls-tree", "-r", "-z", "--name-only", "--full-tree", g.Rev)
+	}
+	all, err := list("ls-files", "-z")
+	if err != nil {
+		return nil, err
+	}
+	gone, err := list("ls-files", "-z", "--deleted")
+	if err != nil {
+		return nil, err
+	}
+	missing := setOf(gone...)
+	return slices.DeleteFunc(all, func(p string) bool { return missing[p] }), nil
 }
 
 // File reads a file at Rev (or from the working tree).
@@ -261,6 +307,16 @@ func (m MapSearch) GrepWords(ctx context.Context, words []string, fold bool, eac
 		}
 	}
 	return nil
+}
+
+// GrepAll scans the files in path order.
+func (m MapSearch) GrepAll(ctx context.Context, words []string, fold bool, each func(Match) bool) error {
+	return m.GrepWords(ctx, words, fold, each)
+}
+
+// Paths lists the files.
+func (m MapSearch) Paths(context.Context) ([]string, error) {
+	return slices.Sorted(maps.Keys(m)), nil
 }
 
 // File returns a file's content.

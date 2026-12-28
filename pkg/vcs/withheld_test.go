@@ -28,7 +28,8 @@ func TestGitLabWithheldDiffs(t *testing.T) {
 	contents := map[string]string{
 		"base1 app/Big.php": before, "head1 app/Big.php": after,
 		"base1 app/Old.php": before, "head1 app/New.php": after,
-		"base1 gone.php": "a\nb\n",
+		"base1 gone.php":  "a\nb\n",
+		"base1 biglib.js": big, "base1 huge.js": strings.Repeat(big, 8),
 		"head1 new.php":  "a\nb",
 		"head1 big.json": big,
 		"base1 x.bin":    "a\x00b", "head1 x.bin": "a\x00c",
@@ -42,6 +43,8 @@ func TestGitLabWithheldDiffs(t *testing.T) {
 				{"old_path":"app/Big.php","new_path":"app/Big.php","diff":"","too_large":true},
 				{"old_path":"app/Old.php","new_path":"app/New.php","renamed_file":true,"diff":"","collapsed":true},
 				{"old_path":"gone.php","new_path":"gone.php","deleted_file":true,"diff":"","collapsed":true},
+				{"old_path":"biglib.js","new_path":"biglib.js","deleted_file":true,"diff":"","too_large":true},
+				{"old_path":"huge.js","new_path":"huge.js","deleted_file":true,"diff":"","too_large":true},
 				{"old_path":"new.php","new_path":"new.php","new_file":true,"diff":"","collapsed":true},
 				{"old_path":"big.json","new_path":"big.json","new_file":true,"diff":"","too_large":true},
 				{"old_path":"x.bin","new_path":"x.bin","diff":"","too_large":true},
@@ -59,7 +62,7 @@ func TestGitLabWithheldDiffs(t *testing.T) {
 	}))
 	defer srv.Close()
 	files, err := NewGitLab(srv.URL, "t", false).Files(context.Background(), &PR{Ref: Ref{Repo: "g/p", Number: 7}, BaseSHA: "base1", HeadSHA: "head1"})
-	if err != nil || len(files) != 9 {
+	if err != nil || len(files) != 11 {
 		t.Fatalf("%d files, %v", len(files), err)
 	}
 	by := map[string]diff.File{}
@@ -75,6 +78,8 @@ func TestGitLabWithheldDiffs(t *testing.T) {
 		"app/Big.php": {1, 3, 2, false, ""},
 		"app/New.php": {1, 3, 2, false, ""},
 		"gone.php":    {0, 2, 1, false, ""},
+		"biglib.js":   {0, 20000, 1, false, ""},
+		"huge.js":     {0, 0, 0, true, "the change itself is over 2048 KB"},
 		"new.php":     {2, 0, 1, false, ""},
 		"big.json":    {0, 0, 0, true, "the change itself is over 200 KB"},
 		"x.bin":       {0, 0, 0, false, ""},

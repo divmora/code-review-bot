@@ -391,6 +391,17 @@ func (r *Result) keepReviewed(in Input, f *diff.File) {
 	}
 }
 
+// keepPart keeps for the next review how far a deleted file was read.
+func (r *Result) keepPart(path string, p ReadPart) {
+	if p.Lines == 0 {
+		return
+	}
+	if r.parts == nil {
+		r.parts = map[string]ReadPart{}
+	}
+	r.parts[path] = p
+}
+
 // cover records which files have been reviewed at which commit: the ones
 // this review read (all but unread), and the unchanged ones at the commit
 // they were read at.
@@ -413,6 +424,10 @@ func (r *Result) cover(in Input, unread map[string]bool) {
 			r.pending++
 		case SkipTooManyDeletions:
 			r.pending++
+		default:
+			if strings.HasPrefix(s.Reason, SkipDeletionTooLarge+";") { // the next review reads on
+				r.pending++
+			}
 		}
 	}
 	counts := map[string]int{}
