@@ -33,7 +33,9 @@ databases belong in the console. Don't add a long-running server here.
 
 ## Review flow (`app.Runner.Review`)
 
-1. `GetPR` → `.codereview.yaml` read at the **base** SHA (a PR must not weaken its own review).
+1. `GetPR` → `.codereview.yaml` and guideline files read at the **target branch's head**, resolved once
+   (`configSource`, issue #152); the base SHA if that can't be read or the PR is merged. Never at the PR's head
+   (a PR must not weaken its own review). `BaseSHA` stays the base of the diff and comment positions.
 2. With `Auto`: apply `auto_review` skip rules and skip an already-reviewed head SHA.
 3. `BotState` from the bot's summary comment: last reviewed SHA, stored file summaries (base64 JSON),
    fingerprints of existing inline comments.

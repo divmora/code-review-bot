@@ -378,6 +378,9 @@ func summaryMarkdown(res *Result, opts SummaryOptions, rows int, keepSummaries b
 			fmt.Fprintf(&b, "- **Commit:** `%s` (base `%s`)\n", short(res.HeadSHA), short(res.BaseSHA))
 		}
 	}
+	if res.Config != nil {
+		fmt.Fprintf(&b, "- **Config:** %s\n", res.Config.markdown())
+	}
 	fmt.Fprintf(&b, "- **Files reviewed:** %d", len(res.Reviewed))
 	if len(res.Unchanged) > 0 {
 		fmt.Fprintf(&b, " · unchanged since last review: %d", len(res.Unchanged))
@@ -615,6 +618,13 @@ func Text(res *Result, color bool) string {
 	}
 	if len(res.Guidelines) > 0 {
 		fmt.Fprintf(&b, "%s\n", paint("2", "guidelines: "+strings.Join(res.Guidelines, ", ")))
+	}
+	if c := res.Config; c != nil {
+		line := "config from " + c.String()
+		if c.Fallback != "" {
+			line += " (" + c.Fallback + ")"
+		}
+		fmt.Fprintf(&b, "%s\n", paint("2", line))
 	}
 	if res.DescriptionCheck != "" {
 		b.WriteString(paint("33", "description check: ") + res.DescriptionCheck + "\n")

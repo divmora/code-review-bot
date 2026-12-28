@@ -33,7 +33,7 @@ For webhook-driven reviews across many repositories, with a queue, chat commands
 - **Only changed code**: every model comment is checked against the real diff. Comments on untouched lines, unknown files or ranges that span hunks are dropped before posting.
 - **Built-in secret scanner**: a deterministic check for AWS, GitHub, GitLab, Slack, Stripe, Google, OpenAI and Anthropic keys, private keys and JWTs in added lines. It works even if the model call fails. Put `codereview:allow` on a line to silence an intentional match.
 - **Noise control**: review profiles, confidence and severity thresholds, a per-PR comment budget (overflow goes into the summary), and automatic skipping of lockfiles, generated, vendored, minified and binary files.
-- **Prompt-injection resistant**: PR content is passed to the model as untrusted data, and the repo's `.codereview.yaml` is read from the **base** commit, so a PR cannot rewrite its own review rules. What the bot posts can't act for it either: a line starting with `/` is escaped (`\/approve`), so GitLab runs no quick action as the bot (`/approve`, `/merge`, `/close`…), and `@mentions` in model-written text don't notify anyone. Code blocks are left as they are. The bot reads back only its own comments (its summary, the state in it, and its inline comments): a participant's comment that copies the bot's markers is ignored. That's the token's user on GitLab and with user tokens; with a GitHub App, the Actions token or a Bitbucket access token, which have no user, a bot account. Set **`CODEREVIEW_STATE_KEY`** (any long random secret, kept the same across runs) and the bot also signs the markers in what it posts, tied to the repository and PR: its signed comments still count after the token changes to another user (a new GitLab project access token is a new user), so it doesn't post its findings again or lose the score history. It reads an earlier user's summary and posts a new one. Nobody without the key can sign, and a signature is only valid on its own PR.
+- **Prompt-injection resistant**: PR content is passed to the model as untrusted data, and the repo's `.codereview.yaml` is read from the **target branch**, so a PR cannot rewrite its own review rules. What the bot posts can't act for it either: a line starting with `/` is escaped (`\/approve`), so GitLab runs no quick action as the bot (`/approve`, `/merge`, `/close`…), and `@mentions` in model-written text don't notify anyone. Code blocks are left as they are. The bot reads back only its own comments (its summary, the state in it, and its inline comments): a participant's comment that copies the bot's markers is ignored. That's the token's user on GitLab and with user tokens; with a GitHub App, the Actions token or a Bitbucket access token, which have no user, a bot account. Set **`CODEREVIEW_STATE_KEY`** (any long random secret, kept the same across runs) and the bot also signs the markers in what it posts, tied to the repository and PR: its signed comments still count after the token changes to another user (a new GitLab project access token is a new user), so it doesn't post its findings again or lose the score history. It reads an earlier user's summary and posts a new one. Nobody without the key can sign, and a signature is only valid on its own PR.
 - **Resilient**: provider retries with backoff and `Retry-After`, ordered **fallback models**, large PRs split into token-budgeted batches reviewed in parallel, and partial results when one batch fails.
 
 ## Quick start (CLI)
@@ -169,7 +169,7 @@ The CLI is designed to be driven by schedulers such as Divmora Code Review Conso
 | Checking input | `codereview config validate [--format json] [--labels-from URL]`: rejects unknown keys, unknown providers, unresolvable models and invalid `CODEREVIEW_OVERRIDES`, without calling a model. `warnings` lists settings that are valid but can't work as written. Exit `1` when invalid |
 | Secrets | environment only: provider keys, `GITHUB_TOKEN`, `GITLAB_TOKEN` |
 | Per-repo admin settings | `CODEREVIEW_OVERRIDES` JSON: `profile`, `max_comments`, `min_severity`, `model`, `auto_review`, `drafts`, `instructions`, `diagram`, `labels`, `learnings`. They win over the repository's `.codereview.yaml`; CLI flags win over them |
-| Output | `--format json`: the full result (findings, summary, usage, `model` and the review `profile`; each finding has its `body`, `suggestion`, the verifier's `verdict` and `verdict_reason`, and with `--post` the `url` of its inline comment), plus `posted`, `rejected` and `pr_url`, and with `--approve` also `approval` and `approval_reason`; `"merged_during_review": true` (or `closed_during_review`) when the PR was merged or closed while it was reviewed (see [Merges during a review](#pushes-during-a-review)); `"stale": true` and `current_head_sha` when a newer commit was pushed during the review (see [Pushes during a review](#pushes-during-a-review)); `{"skipped": true, "skip_reason": ...}` when skipped |
+| Output | `--format json`: the full result (findings, summary, usage, `model` and the review `profile`; each finding has its `body`, `suggestion`, the verifier's `verdict` and `verdict_reason`, and with `--post` the `url` of its inline comment), `config_source` (the `branch` and `sha` that `.codereview.yaml` was read from, with `fallback` saying why when that is the PR's base commit), plus `posted`, `rejected` and `pr_url`, and with `--approve` also `approval` and `approval_reason`; `"merged_during_review": true` (or `closed_during_review`) when the PR was merged or closed while it was reviewed (see [Merges during a review](#pushes-during-a-review)); `"stale": true` and `current_head_sha` when a newer commit was pushed during the review (see [Pushes during a review](#pushes-during-a-review)); `{"skipped": true, "skip_reason": ...}` when skipped |
 | Logs | stderr |
 | Exit code | `0` success, `1` error, `3` a finding met `--fail-on` (or the config's `fail_on`) |
 
@@ -378,7 +378,7 @@ When the title or description doesn't match the code, the summary comment shows 
 
 ## Repository guidelines (`AGENTS.md`)
 
-The reviewer reads your project's guideline files **from the target branch** and checks changes against them, naming the rule a comment relies on:
+The reviewer reads your project's guideline files **from the target branch** ([its current head](#which-commit-the-repository-config-is-read-from)) and checks changes against them, naming the rule a comment relies on:
 
 - `AGENTS.md`, `CLAUDE.md`, `.github/copilot-instructions.md` and `.cursorrules` at the repository root;
 - nested `AGENTS.md` files in the changed files' folders. Each applies only to files below it, nearest folder first.
@@ -451,7 +451,7 @@ There are two config files, and both are optional.
 
 | | Operator config: `codereview.yaml` | Repository config: `.codereview.yaml` |
 |---|---|---|
-| Where | wherever the bot runs (see the lookup order below) | committed to the repository, read from the PR's **base** commit |
+| Where | wherever the bot runs (see the lookup order below) | committed to the repository, read from the [head of the PR's target branch](#which-commit-the-repository-config-is-read-from) |
 | Holds | models and keys, code hosts, engine tuning (`review:`), `review.approve`, `review.commands`, and `review.defaults`: the review settings every repository starts from | review settings only: profile, instructions, path rules, labels, diagram, `auto_review`, `score_labels`, `commit_status`, `fail_on`… |
 | Set by | whoever runs the bot (you, CI, or the console) | the repository's maintainers |
 
@@ -471,9 +471,19 @@ The operator keeps control of a few things:
 
 Every key, with its default and the file it belongs in, is on the [configuration reference](https://divmora.github.io/code-review-bot/configuration.html).
 
+### Which commit the repository config is read from
+
+`.codereview.yaml` and the [guideline files](#repository-guidelines-agentsmd) are read from the **current head of the PR's target branch**, on GitHub, GitLab and Bitbucket. One commit is used for the whole review, and the review details name it (`Config: from main@abc12345`; `config_source` in the JSON).
+
+- A change merged to the target branch applies to open PRs from their next review, without a merge or rebase. A commit that was already reviewed needs a new review (`@bot full review`, or `--full`).
+- A change made only in the PR has no effect until it is merged.
+- The diff and the comment positions still use the PR's own base commit.
+- If the branch's head can't be read, or the PR is already merged (its own changes are on the target branch by then), the PR's base commit is used and the review details say so.
+- `review --local` reads the files in your working tree, and `codereview labels <ISSUE_URL>` the head of the default branch.
+
 ## Per-repository config
 
-Commit [`.codereview.yaml`](examples/.codereview.yaml) to the default branch:
+Commit [`.codereview.yaml`](examples/.codereview.yaml) to the default branch, and to any other branch that PRs target:
 
 ```yaml
 profile: balanced              # chill | balanced | assertive

@@ -173,7 +173,7 @@ func (r *Runner) CheckLabels(ctx context.Context, link string, ov *config.Overri
 		if pr, err = c.GetPR(ctx, ref); err != nil {
 			return nil, nil, fmt.Errorf("get pull request: %w", err)
 		}
-		at = pr.BaseSHA
+		at = r.configSource(ctx, c, pr).SHA
 	}
 	rc, cfgErr := r.repoConfigAt(ctx, c, pr, at, ov)
 	avail, err := lab.AvailableLabels(ctx, pr)
@@ -225,15 +225,4 @@ func dropDeclined(add, declined []string, lr *review.LabelResult) []string {
 		out = append(out, l)
 	}
 	return out
-}
-
-// repoConfigAt is RepoConfig with .codereview.yaml read at sha (a branch
-// or commit).
-func (r *Runner) repoConfigAt(ctx context.Context, c vcs.Client, pr *vcs.PR, sha string, ov *config.Overrides) (config.RepoConfig, error) {
-	rc, err := r.loadRepoConfigAt(ctx, c, pr, sha)
-	ov.Apply(&rc)
-	if r.Override != nil {
-		r.Override(&rc)
-	}
-	return rc, err
 }

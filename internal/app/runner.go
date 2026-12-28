@@ -266,24 +266,26 @@ func (r *Runner) VerifyLLM() (llm.Client, error) {
 	return c, nil
 }
 
-// RepoConfig loads .codereview.yaml. It is read from the base commit, not
-// the PR head, so a PR cannot weaken the rules it is reviewed under. Local
-// reviews read the working tree.
+// RepoConfig loads .codereview.yaml. It is read from the target branch
+// (configSource), not the PR head, so a PR cannot weaken the rules it is
+// reviewed under. Local reviews read the working tree.
 //
 // The result is in precedence order, lowest first: the operator's
 // review.defaults, .codereview.yaml, the admin overrides (ov), then the
 // CLI flags (Override), so a flag wins over an override (issue #45).
 func (r *Runner) RepoConfig(ctx context.Context, c vcs.Client, pr *vcs.PR, ov *config.Overrides) (config.RepoConfig, error) {
-	rc, err := r.loadRepoConfig(ctx, c, pr)
+	return r.repoConfigAt(ctx, c, pr, r.configSource(ctx, c, pr).SHA, ov)
+}
+
+// repoConfigAt is RepoConfig with .codereview.yaml read at sha (a branch
+// or commit).
+func (r *Runner) repoConfigAt(ctx context.Context, c vcs.Client, pr *vcs.PR, sha string, ov *config.Overrides) (config.RepoConfig, error) {
+	rc, err := r.loadRepoConfigAt(ctx, c, pr, sha)
 	ov.Apply(&rc)
 	if r.Override != nil {
 		r.Override(&rc)
 	}
 	return rc, err
-}
-
-func (r *Runner) loadRepoConfig(ctx context.Context, c vcs.Client, pr *vcs.PR) (config.RepoConfig, error) {
-	return r.loadRepoConfigAt(ctx, c, pr, pr.BaseSHA)
 }
 
 func (r *Runner) loadRepoConfigAt(ctx context.Context, c vcs.Client, pr *vcs.PR, ref string) (config.RepoConfig, error) {
@@ -322,7 +324,8 @@ func (r *Runner) Review(ctx context.Context, c vcs.Client, ref vcs.Ref, opts Opt
 		return nil, fmt.Errorf("get pull request: %w", err)
 	}
 	out := &Outcome{PR: pr}
-	rc, cfgErr := r.RepoConfig(ctx, c, pr, opts.Overrides)
+	src := r.configSource(ctx, c, pr)
+	rc, cfgErr := r.repoConfigAt(ctx, c, pr, src.SHA, opts.Overrides)
 	out.FailOn = config.NormSeverity(rc.FailOn)
 	if opts.FailOn != nil {
 		out.FailOn = config.NormSeverity(*opts.FailOn)
@@ -385,10 +388,10 @@ func (r *Runner) Review(ctx context.Context, c vcs.Client, ref vcs.Ref, opts Opt
 		for _, f := range files {
 			changed = append(changed, f.Path)
 		}
-		// From the target branch, like .codereview.yaml: a PR cannot
+		// From the same commit as .codereview.yaml: a PR cannot
 		// rewrite the guidelines it is reviewed against.
 		in.Guidelines = review.LoadGuidelines(ctx, names, changed, func(ctx context.Context, p string) ([]byte, error) {
-			return c.FileContent(ctx, pr, p, pr.BaseSHA)
+			return c.FileContent(ctx, pr, p, src.SHA)
 		})
 		if len(in.Guidelines) > 0 {
 			r.Logger.Info("using repository guidelines", "files", len(in.Guidelines))
@@ -485,6 +488,9 @@ func (r *Runner) Review(ctx context.Context, c vcs.Client, ref vcs.Ref, opts Opt
 			r.setScoreLabels(ctx, c, pr, nil) // they rate an older commit
 		}
 		return nil, err
+	}
+	if _, local := c.(*vcs.LocalClient); !local {
+		res.Config = src
 	}
 	if cfgErr != nil {
 		res.Errors = append(res.Errors, cfgErr.Error()+" (defaults were used)")

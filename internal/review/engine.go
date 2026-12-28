@@ -224,10 +224,13 @@ type Result struct {
 
 	// carry are the previous review's scores, kept in the summary's state
 	// when this review gave none, so the next review still anchors to them.
-	carry         *carriedScores
-	HeadSHA       string `json:"head_sha"`
-	BaseSHA       string `json:"base_sha"`
-	IncrementalOf string `json:"incremental_of,omitempty"`
+	carry   *carriedScores
+	HeadSHA string `json:"head_sha"`
+	BaseSHA string `json:"base_sha"`
+	// Config is the commit the repository's settings were read from (nil
+	// for a local review, which reads the working tree).
+	Config        *ConfigSource `json:"config_source,omitempty"`
+	IncrementalOf string        `json:"incremental_of,omitempty"`
 	// Previous says what became of the previous review's open findings:
 	// fixed, dismissed (thread resolved, code unchanged) or still open.
 	Previous *PreviousFindings `json:"previous_findings,omitempty"`

@@ -1,6 +1,7 @@
 # .codereview.yaml: commit this to the repository's default branch.
-# It is read from the PR's BASE commit, so a pull request cannot loosen
-# the rules it is reviewed under.
+# It is read from the current head of the PR's TARGET branch, so a change
+# merged there applies to open pull requests from their next review, and a
+# pull request cannot loosen the rules it is reviewed under.
 
 # chill: bugs and security only · balanced: + maintainability · assertive: + style and nitpicks
 profile: balanced

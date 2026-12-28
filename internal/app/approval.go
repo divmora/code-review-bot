@@ -80,11 +80,11 @@ func (a Approval) Decide(res *review.Result) (verdict, reason string) {
 	if len(res.Errors) > 0 { // part of the change wasn't reviewed
 		return verdictUnknown, "part of the review failed"
 	}
-	// Files the review skipped that the base branch's path_filters didn't
+	// Files the review skipped that the target branch's path_filters didn't
 	// exclude (generated, too large, ignored by default...) can
 	// hide a change: no approval for code nobody looked at.
 	if n > 0 {
-		return verdictUnknown, fmt.Sprintf("%d changed file(s) weren't reviewed: %s; exclude files you accept unreviewed in the base branch's path_filters",
+		return verdictUnknown, fmt.Sprintf("%d changed file(s) weren't reviewed: %s; exclude files you accept unreviewed in the target branch's path_filters",
 			n, strings.Join(names, ", "))
 	}
 	scores := res.Scores
