@@ -81,6 +81,8 @@ type State struct {
 	// count as reviewed in the next incremental review: a deletion that was
 	// skipped (or predates issue #104) must not pass as unchanged.
 	Deletions []string `json:"deletions,omitempty"`
+	// DeletionParts are the large deletions read in part, by path.
+	DeletionParts map[string]ReadPart `json:"deletion_parts,omitempty"`
 	// Covered are the files reviewed so far, by the commit they were read
 	// at (see CoveredFiles), and Pending how many the last review left for
 	// the next one: over max_files, or in a batch that failed.
@@ -420,19 +422,7 @@ func summaryMarkdown(res *Result, opts SummaryOptions, rows int, keepSummaries b
 	}
 	if len(res.Skipped) > 0 {
 		b.WriteString("\n<details>\n<summary>Skipped files</summary>\n\n")
-		over := 0
-		for _, s := range res.Skipped {
-			if s.Reason == SkipOverLimit {
-				if over++; over > maxSkippedOut {
-					continue
-				}
-			}
-			fmt.Fprintf(&b, "- `%s` — %s\n", s.Path, s.Reason)
-		}
-		if n := over - maxSkippedOut; n > 0 {
-			fmt.Fprintf(&b, "- and %d more %s\n", n, SkipOverLimit)
-		}
-		b.WriteString("\n</details>\n")
+		b.WriteString(skippedList(res) + "\n</details>\n")
 	}
 	if len(res.Truncated) > 0 {
 		b.WriteString("\n<details>\n<summary>Model output cut off at max_tokens</summary>\n\n")
@@ -458,7 +448,7 @@ func summaryMarkdown(res *Result, opts SummaryOptions, rows int, keepSummaries b
 	if res.HeadSHA != "" {
 		b.WriteString(vcs.ReviewedSHATag(res.HeadSHA) + "\n")
 	}
-	state := State{FileSummaries: res.FileSummaries, Findings: res.open, Diagram: res.Diagram, Labels: res.LabelState, Deletions: res.deletions, Pending: res.pending}
+	state := State{FileSummaries: res.FileSummaries, Findings: res.open, Diagram: res.Diagram, Labels: res.LabelState, Deletions: res.deletions, DeletionParts: res.parts, Pending: res.pending}
 	if !keepSummaries {
 		state.FileSummaries = nil
 	} else if len(res.undone) > 0 {
@@ -546,10 +536,7 @@ func Markdown(res *Result) string {
 	}
 	if len(res.Skipped) > 0 {
 		b.WriteString("## Skipped files\n\n")
-		for _, s := range res.Skipped {
-			fmt.Fprintf(&b, "- `%s` — %s\n", s.Path, s.Reason)
-		}
-		b.WriteString("\n")
+		b.WriteString(skippedList(res) + "\n")
 	}
 	if len(res.Truncated) > 0 {
 		b.WriteString("## Model output cut off at max_tokens\n\n")

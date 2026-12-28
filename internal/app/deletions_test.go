@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -84,12 +86,74 @@ func TestExcludedDeletionDoesNotBlock(t *testing.T) {
 	}
 }
 
-func TestTooLargeDeletionBlocksWithReason(t *testing.T) {
+// Issue #149: a large deleted file is read over several reviews, and blocks
+// approval until all of it was.
+func TestLargeDeletionApprovedOnceRead(t *testing.T) {
 	patch := `@@ -1,20000 +0,0 @@` + strings.Repeat(`\n-some old line of code`, 20000)
 	gh := &fakeGitHub{head: "h1", files: `[{"filename":"auth/check.go","status":"removed","changes":20000,"patch":"` + patch + `"}]`}
-	out := reviewDeletion(t, gh, cleanDeletion)(Options{})
-	if gh.approvals != 0 || !strings.Contains(out.ApprovalReason, "auth/check.go (deletion too large to review in full)") {
+	run := reviewDeletion(t, gh, cleanDeletion)
+	out := run(Options{})
+	if gh.approvals != 0 || !strings.Contains(out.ApprovalReason, "auth/check.go (deletion too large to review in full; ") {
+		t.Fatalf("approval = %s (%s)", out.Approval, out.ApprovalReason)
+	}
+	if out = run(Options{}); out.Approval != ApprovalApproved { // the same commit again
 		t.Errorf("approval = %s (%s)", out.Approval, out.ApprovalReason)
+	}
+}
+
+// Issue #149: a PR that only deletes an unused library is approved, when the
+// operator allows it.
+func TestUnusedLibraryDeletionApproved(t *testing.T) {
+	const deleted = `[{"filename":"public/oldlib/logo.png","status":"removed","changes":0},
+		{"filename":"public/oldlib/old.min.css","status":"removed","changes":1,"patch":"@@ -1 +0,0 @@\n-a{}"}]`
+	on, off := true, false
+	for _, c := range []struct {
+		name, page string
+		setting    *bool
+		checkout   bool
+		want       string // in the reason, unless approved
+	}{
+		{"unused", "<p>hi</p>", &on, true, ""},
+		{"still used", "<p>\n<img src='/oldlib/logo.png'>", &on, true, "still named in page.html:2"},
+		{"no checkout", "<p>hi</p>", &on, false, "can't tell whether something still uses it"},
+		{"off", "<p>hi</p>", &off, true, "ignored by default"},
+		{"off by default", "<p>hi</p>", nil, true, "ignored by default"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Chdir(dir)
+			git := func(args ...string) string {
+				t.Helper()
+				out, err := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"}, args...)...).CombinedOutput()
+				if err != nil {
+					t.Fatalf("git %v: %v\n%s", args, err, out)
+				}
+				return strings.TrimSpace(string(out))
+			}
+			git("init", "-q")
+			if err := os.WriteFile("page.html", []byte(c.page), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			git("add", ".")
+			git("commit", "-qm", "x")
+			gh := &fakeGitHub{head: git("rev-parse", "HEAD"), files: deleted}
+			if !c.checkout {
+				gh.head = "0123456789abcdef0123456789abcdef01234567"
+			}
+			llmSrv, _ := fakeLLM(t, cleanDeletion)
+			srv := httptest.NewServer(gh.handler(t))
+			defer srv.Close()
+			r := newRunner(t, llmSrv.URL)
+			r.Cfg.Review.Approve.UnusedDeletions = c.setting
+			out, err := r.Review(context.Background(), vcs.NewGitHub(srv.URL, vcs.StaticToken("t")), vcs.Ref{Platform: vcs.GitHub, Host: "github.com", Repo: "o/r", Number: 7},
+				Options{Post: true, Approval: &Approval{Block: review.Major, MinSecurity: 50, Withdraw: true}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (out.Approval == ApprovalApproved) != (c.want == "") || !strings.Contains(out.ApprovalReason, c.want) {
+				t.Errorf("approval = %s (%s)", out.Approval, out.ApprovalReason)
+			}
+		})
 	}
 }
 

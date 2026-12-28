@@ -22,7 +22,9 @@ import (
 const (
 	maxWithheldFile = 20 << 20  // content larger than this isn't compared
 	maxWithheldDiff = 200 << 10 // GitLab's own default limit for one file's diff
-	withheldWorkers = 6
+	// A deleted file is reviewed in parts, so more of it is of use.
+	maxWithheldDeletion = 2 << 20
+	withheldWorkers     = 6
 )
 
 // fillWithheld computes the hunks of the truncated files. A file it can't do
@@ -86,8 +88,12 @@ func fillOne(ctx context.Context, f *diff.File, base, head string, content func(
 	if err != nil {
 		return err
 	}
-	if len(patch) > maxWithheldDiff {
-		return fmt.Errorf("the change itself is over %d KB", maxWithheldDiff>>10)
+	limit := maxWithheldDiff
+	if f.Status == diff.Deleted {
+		limit = maxWithheldDeletion
+	}
+	if len(patch) > limit {
+		return fmt.Errorf("the change itself is over %d KB", limit>>10)
 	}
 	h, err := diff.ParsePatch(patch)
 	if err != nil {

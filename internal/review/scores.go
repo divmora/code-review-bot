@@ -376,3 +376,12 @@ func (b ScoreBasis) Explain() string {
 	}
 	return out
 }
+
+// StandingScores are the previous review's scores when this one read no new
+// code and they still hold; nil otherwise.
+func (r *Result) StandingScores() *Scores {
+	if r.carry == nil || r.ScoresOutdated {
+		return nil
+	}
+	return &r.carry.Scores
+}

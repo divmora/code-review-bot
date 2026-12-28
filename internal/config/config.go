@@ -47,6 +47,9 @@ type Review struct {
 	Concurrency int `yaml:"concurrency"`
 	// BatchTokens caps the estimated prompt tokens per LLM call.
 	BatchTokens int `yaml:"batch_tokens"`
+	// DeletionBatches bounds how much of the PR's deleted files one review
+	// reads, in batches (default 3); the next review reads on.
+	DeletionBatches int `yaml:"deletion_batches"`
 	// MaxFiles skips reviews of PRs with more reviewable files than this.
 	MaxFiles int `yaml:"max_files"`
 	// FullFileMaxLines: files up to this size are sent whole for context;
@@ -310,6 +313,9 @@ func (c *Config) applyDefaults() {
 	}
 	if r.BatchTokens <= 0 {
 		r.BatchTokens = 40000
+	}
+	if r.DeletionBatches <= 0 {
+		r.DeletionBatches = 3
 	}
 	if r.MaxFiles <= 0 {
 		r.MaxFiles = 150

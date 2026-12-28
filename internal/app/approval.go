@@ -55,7 +55,13 @@ func (a Approval) Decide(res *review.Result) (verdict, reason string) {
 		return verdictUnknown, "nothing was reviewed"
 	}
 	n, names := unreviewed(res.Skipped)
-	if len(res.Reviewed) == 0 && n == 0 {
+	unused := 0 // deletions checked by name
+	for _, s := range res.Skipped {
+		if s.Reason == review.SkipDeletedUnused {
+			unused++
+		}
+	}
+	if len(res.Reviewed) == 0 && n == 0 && unused == 0 {
 		return verdictUnknown, "nothing was reviewed"
 	}
 	if a.Block != "" {
@@ -81,12 +87,18 @@ func (a Approval) Decide(res *review.Result) (verdict, reason string) {
 		return verdictUnknown, fmt.Sprintf("%d changed file(s) weren't reviewed: %s; exclude files you accept unreviewed in the base branch's path_filters",
 			n, strings.Join(names, ", "))
 	}
-	if a.MinScore > 0 || a.MinSecurity > 0 {
-		if res.Scores == nil {
+	scores := res.Scores
+	if len(res.Reviewed) == 0 && scores == nil {
+		scores = res.StandingScores()
+	}
+	// A PR of nothing but unused files has no code to score.
+	noCode := len(res.Reviewed) == 0 && len(res.Unchanged) == 0
+	if (a.MinScore > 0 || a.MinSecurity > 0) && !noCode {
+		if scores == nil {
 			return verdictUnknown, "the review gave no scores"
 		}
 		for _, n := range review.ScoreNames {
-			if v := res.Scores.Get(n); v < a.MinScore {
+			if v := scores.Get(n); v < a.MinScore {
 				return verdictBlock, fmt.Sprintf("%s score %d is below %d", n, v, a.MinScore)
 			}
 		}
@@ -99,9 +111,12 @@ func (a Approval) Decide(res *review.Result) (verdict, reason string) {
 				}
 			}
 		}
-		if v := res.Scores.Security; v < a.MinSecurity {
+		if v := scores.Security; v < a.MinSecurity {
 			return verdictBlock, fmt.Sprintf("Security score %d is below %d", v, a.MinSecurity)
 		}
+	}
+	if noCode {
+		return verdictPass, "it only deletes files that nothing left in the repository names"
 	}
 	var parts []string
 	if a.Block != "" {
@@ -114,7 +129,10 @@ func (a Approval) Decide(res *review.Result) (verdict, reason string) {
 		parts = append(parts, fmt.Sprintf("security score at least %d", a.MinSecurity))
 	}
 	if len(parts) == 0 {
-		return verdictPass, "reviewed"
+		parts = append(parts, "reviewed")
+	}
+	if unused > 0 {
+		parts = append(parts, fmt.Sprintf("%d deleted file(s) not read but no longer named anywhere", unused))
 	}
 	return verdictPass, strings.Join(parts, ", ")
 }

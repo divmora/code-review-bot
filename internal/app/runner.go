@@ -455,6 +455,7 @@ func (r *Runner) Review(ctx context.Context, c vcs.Client, ref vcs.Ref, opts Opt
 		for _, p := range prev.Deletions {
 			in.PrevDeletions[p] = true
 		}
+		in.PrevDeletionParts = prev.DeletionParts
 	}
 
 	if !opts.Full && (r.Cfg.Review.AnchorScores == nil || *r.Cfg.Review.AnchorScores) {

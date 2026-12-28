@@ -189,25 +189,92 @@ func TestRemovedSecurityCheckIsNoQuestion(t *testing.T) {
 	}
 }
 
-func TestLargeDeletionIsShortened(t *testing.T) {
+func removedFuncs(n int) string {
 	var b strings.Builder
-	b.WriteString("@@ -1,3000 +0,0 @@")
-	for i := 1; i <= 3000; i++ {
+	fmt.Fprintf(&b, "@@ -1,%d +0,0 @@", n)
+	for i := 1; i <= n; i++ {
 		fmt.Fprintf(&b, "\n-func removed%d() {}", i)
 	}
-	big := fileOf(t, "big.go", diff.Deleted, b.String())
+	return b.String()
+}
+
+// A large deletion is read in parts, over as many reviews as it takes.
+func TestLargeDeletionIsReadInParts(t *testing.T) {
+	big := fileOf(t, "big.go", diff.Deleted, removedFuncs(3000))
 	lim := limits()
-	lim.BatchTokens = 5000
-	res, prompts := runScripted(t, lim, deletionInput(t, big, fileOf(t, "small.go", diff.Deleted, deletedPatch)), comment("big.go", 5, "major", "bug", ""), "")
-	if !slices.Equal(res.Reviewed, []string{"small.go"}) || len(res.Skipped) != 1 || res.Skipped[0] != (SkippedFile{"big.go", SkipDeletionTooLarge}) {
+	lim.BatchTokens, lim.DeletionBatches = 5000, 3
+	in := deletionInput(t, big, fileOf(t, "small.go", diff.Deleted, deletedPatch))
+	res, prompts := runScripted(t, lim, in, comment("big.go", 5, "major", "bug", ""), "")
+	part := res.parts["big.go"]
+	if part.Lines < 1000 || part.Lines >= 3000 || res.pending != 1 {
+		t.Fatalf("part %+v, pending %d", part, res.pending)
+	}
+	why := fmt.Sprintf("%s; %d of 3000 lines read, the next review continues", SkipDeletionTooLarge, part.Lines)
+	if !slices.Equal(res.Reviewed, []string{"small.go"}) || len(res.Skipped) != 1 || res.Skipped[0] != (SkippedFile{Path: "big.go", Reason: why}) || !res.Skipped[0].Unreviewed() {
 		t.Errorf("reviewed %v, skipped %v", res.Reviewed, res.Skipped)
 	}
 	if len(res.Findings) != 1 || slices.Contains(res.deletions, "big.go") {
 		t.Errorf("findings %v, deletions %v", res.Findings, res.deletions)
 	}
 	all := strings.Join(prompts, "\n")
-	if !strings.Contains(all, "only the first 120 of its 3000 removed lines") || !strings.Contains(all, "removed120()") || strings.Contains(all, "removed121()") {
-		t.Error("the shortened form is wrong")
+	last := fmt.Sprintf("removed%d()", part.Lines)
+	next := fmt.Sprintf("removed%d()", part.Lines+1)
+	if !strings.Contains(all, fmt.Sprintf("only the first %d of its 3000 removed lines", part.Lines)) || !strings.Contains(all, last) || strings.Contains(all, next) {
+		t.Error("the first part is wrong")
+	}
+
+	// The next review takes the rest, and nothing else.
+	in.OnlyPaths, in.IncrementalFrom = map[string]bool{}, "h"
+	in.PrevDeletions, in.PrevDeletionParts = map[string]bool{"small.go": true}, res.parts
+	res, prompts = runScripted(t, lim, in, "", "")
+	all = strings.Join(prompts, "\n")
+	if !slices.Equal(res.Reviewed, []string{"big.go"}) || len(res.Skipped) != 0 || len(res.parts) != 0 || !slices.Contains(res.deletions, "big.go") || res.pending != 0 {
+		t.Errorf("reviewed %v, skipped %v, parts %v", res.Reviewed, res.Skipped, res.parts)
+	}
+	if !strings.Contains(all, next) || !strings.Contains(all, "removed3000()") || strings.Contains(all, last) || !strings.Contains(all, "earlier reviews read the ones before") {
+		t.Error("the second part is wrong")
+	}
+
+	// Other content at that path is read from the start.
+	in.PrevDeletionParts = map[string]ReadPart{"big.go": {Lines: part.Lines, Hash: "other"}}
+	if res, _ = runScripted(t, lim, in, "", ""); res.parts["big.go"].Lines <= part.Lines || res.parts["big.go"].Lines == 3000 {
+		t.Errorf("after a change: %+v", res.parts)
+	}
+	// Without incremental reviews there is no next one to read on.
+	off := false
+	in.Repo.AutoReview.Incremental = &off
+	if res, _ = runScripted(t, lim, in, "", ""); res.Skipped[0].Reason != SkipDeletionTooLarge {
+		t.Errorf("skipped %v", res.Skipped)
+	}
+}
+
+// A part whose batch failed is read again.
+func TestFailedPartIsReadAgain(t *testing.T) {
+	lim := limits()
+	lim.BatchTokens, lim.DeletionBatches = 5000, 3
+	in := deletionInput(t, fileOf(t, "big.go", diff.Deleted, removedFuncs(3000)), testFiles(t)[0])
+	fake := &scripted{summary: `{"summary":"s","cohorts":[],"effort":1}`, review: func(r llm.Request) (string, error) {
+		if strings.Contains(r.Messages[0].Content, "removed1()") {
+			return "", fmt.Errorf("down")
+		}
+		return `{"files":[],"comments":[]}`, nil
+	}}
+	res, err := (&Engine{LLM: fake, Limits: lim, Logger: quiet}).Run(context.Background(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.parts) != 0 || slices.Contains(res.Reviewed, "big.go") || len(res.Skipped) == 0 || !res.Skipped[0].Unreviewed() {
+		t.Errorf("parts %v, reviewed %v, skipped %v", res.parts, res.Reviewed, res.Skipped)
+	}
+}
+
+// A line that no prompt can take keeps the file unreviewed for good.
+func TestDeletionWithHugeLine(t *testing.T) {
+	lim := limits()
+	lim.BatchTokens = 3000
+	res, _ := runScripted(t, lim, deletionInput(t, fileOf(t, "bundle.js", diff.Deleted, "@@ -1 +0,0 @@\n-"+strings.Repeat("x", 50000))), "", "")
+	if len(res.Reviewed) != 0 || len(res.Skipped) != 1 || res.Skipped[0].Reason != SkipDeletionTooLarge || res.pending != 0 {
+		t.Errorf("reviewed %v, skipped %v, pending %d", res.Reviewed, res.Skipped, res.pending)
 	}
 }
 

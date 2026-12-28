@@ -120,6 +120,8 @@ type Cohort struct {
 type SkippedFile struct {
 	Path   string `json:"path"`
 	Reason string `json:"reason"`
+	// used: a deleted file that something still names.
+	used bool
 }
 
 // Result of a review run.
@@ -240,6 +242,8 @@ type Result struct {
 	open []PrevFinding
 	// deletions is State.Deletions for the next review.
 	deletions []string
+	// parts is State.DeletionParts for the next review.
+	parts map[string]ReadPart
 	// left are the files over max_files.
 	left []*diff.File
 	// covered and pending are State.Covered and State.Pending.
@@ -280,6 +284,8 @@ type Input struct {
 	// PrevDeletions are the deletion-only files an earlier review read in
 	// full; the others are reviewed even when OnlyPaths leaves them out.
 	PrevDeletions map[string]bool
+	// PrevDeletionParts are the large deletions read in part so far.
+	PrevDeletionParts map[string]ReadPart
 	// PrevCovered are the files earlier reviews read, with the commit each
 	// was read at, still as it was then unless OnlyPaths has it. A file
 	// missing here is reviewed even when OnlyPaths leaves it out. nil:
@@ -372,10 +378,14 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 
 	var files, removals, all []*diff.File // all: the reviewable files that don't only remove lines
 	byPath := map[string]*diff.File{}
+	var unread []*diff.File // deletions to check by name
 	for i := range in.Files {
 		f := &in.Files[i]
 		if r := skipReason(f, &in.Repo); r != "" {
-			res.Skipped = append(res.Skipped, SkippedFile{f.Path, r})
+			res.Skipped = append(res.Skipped, SkippedFile{Path: f.Path, Reason: r})
+			if checkedByName(f, r) {
+				unread = append(unread, f)
+			}
 			continue
 		}
 		removal := onlyRemoves(f)
@@ -395,6 +405,9 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 		}
 		files = append(files, f)
 	}
+	if on := e.Limits.Approve.UnusedDeletions; on != nil && *on {
+		checkUnused(ctx, in, res, unread)
+	}
 	// Above max_files the riskiest files are reviewed now and the others are
 	// left for the next review; until then they keep the bot from approving.
 	picked := selectFiles(files, all, in.OnlyPaths, e.Limits.MaxFiles)
@@ -406,23 +419,26 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 			continue
 		}
 		res.left = append(res.left, f)
-		res.Skipped = append(res.Skipped, SkippedFile{f.Path, SkipOverLimit})
+		res.Skipped = append(res.Skipped, SkippedFile{Path: f.Path, Reason: SkipOverLimit})
 	}
 	// Deletions get what is left of max_files and a token budget of their
 	// own, so a mass deletion doesn't cost the rest of the PR its review.
 	whole := slices.Clone(files)
-	removed, shortened, tooMany := e.admitRemovals(removals, e.Limits.MaxFiles-len(files))
+	removed, parts, tooMany := e.admitRemovals(in, removals, e.Limits.MaxFiles-len(files))
 	for _, s := range tooMany {
 		if i := slices.IndexFunc(removals, func(f *diff.File) bool { return f.Path == s.Path }); !in.OnlyPaths[s.Path] && in.deletionSettled(s.Path) {
 			res.keepReviewed(in, removals[i])
 			continue
 		}
 		res.Skipped = append(res.Skipped, s)
+		if p, ok := in.PrevDeletionParts[s.Path]; ok {
+			res.keepPart(s.Path, p)
+		}
 	}
 	for _, f := range removed {
 		whole = append(whole, f)
-		if s := shortened[f.Path]; s != nil {
-			f = s
+		if p := parts[f.Path]; p != nil {
+			f = p.file
 		}
 		files = append(files, f)
 	}
@@ -433,6 +449,9 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 		res.Summary = "No reviewable changes."
 		if len(res.Unchanged) > 0 {
 			res.Summary = "No new reviewable changes since the last review."
+		}
+		if unusedDeletions(res.Skipped) > 0 && len(res.Unchanged) == 0 {
+			res.Summary = "Nothing to review but deleted files, which were checked by name."
 		}
 		res.cover(in, nil)
 		e.checkReplies(ctx, res, &in)
@@ -456,7 +475,7 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 	if xf != nil {
 		res.CrossFile = xf.stats
 	}
-	notes := removalNotes(whole, shortened, xf)
+	notes := removalNotes(whole, parts, xf)
 	for p, n := range e.checkUpgrades(ctx, in, res, everything) {
 		notes[p] += n
 	}
@@ -630,10 +649,16 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 		return nil, fmt.Errorf("all %d review batches failed: %s", failed, strings.Join(res.Errors, "; "))
 	}
 	for _, f := range files {
-		if shortened[f.Path] != nil {
-			// Findings on it count, but nobody read all of it.
-			res.Skipped = append(res.Skipped, SkippedFile{f.Path, SkipDeletionTooLarge})
-			continue
+		if p := parts[f.Path]; p != nil {
+			if incomplete[f.Path] {
+				p.to = p.from // read it again
+			}
+			if !p.done() {
+				// Findings on it count, but nobody read all of it.
+				res.keepPart(f.Path, ReadPart{Lines: p.to, Hash: p.hash})
+				res.Skipped = append(res.Skipped, SkippedFile{Path: f.Path, Reason: p.skipReason(res.continues)})
+				continue
+			}
 		}
 		res.Reviewed = append(res.Reviewed, f.Path)
 		if onlyRemoves(f) && !incomplete[f.Path] {
@@ -643,13 +668,13 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 			res.ChangedLinesOnly = append(res.ChangedLinesOnly, f.Path)
 		}
 	}
-	unread := map[string]bool{}
+	failedFiles := map[string]bool{}
 	for p, ps := range failedPasses {
-		if len(ps) == passes && shortened[p] == nil {
-			unread[p] = true
+		if len(ps) == passes && parts[p] == nil {
+			failedFiles[p] = true
 		}
 	}
-	res.cover(in, unread)
+	res.cover(in, failedFiles)
 
 	kept := e.filter(res, in, findings)
 	if e.Limits.Verify == nil || *e.Limits.Verify {
@@ -1536,6 +1561,10 @@ func (e *Engine) nothingToScore(res *Result, in Input) {
 		return
 	}
 	res.ScoresOutdated = true
+	if !unread && unusedDeletions(res.Skipped) > 0 {
+		res.ScoresNote = "there is no code to score"
+		return
+	}
 	e.noScores(res, in, "")
 	res.ScoresNote = "the changes couldn't be reviewed"
 }
