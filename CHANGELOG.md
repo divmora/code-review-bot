@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.27.0](https://github.com/divmora/code-review-bot/compare/v0.26.1...v0.27.0) (2026-12-28)
+
+
+### Features
+
+* **review:** approve pull requests that delete an unused library ([#150](https://github.com/divmora/code-review-bot/issues/150)) ([b6c8336](https://github.com/divmora/code-review-bot/commit/b6c83368a6aa4b922cacedaae00900f026b549f5)), refs [#149](https://github.com/divmora/code-review-bot/issues/149)
+
 ## [0.26.1](https://github.com/divmora/code-review-bot/compare/v0.26.0...v0.26.1) (2026-12-25)
 
 
