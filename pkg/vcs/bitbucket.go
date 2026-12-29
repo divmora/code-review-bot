@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -148,6 +149,60 @@ func (b *BitbucketClient) Files(ctx context.Context, pr *PR) ([]diff.File, error
 	return diff.ParseMulti(string(raw))
 }
 
+// ListFiles implements FileLister. A file that the diffstat has and the diff
+// doesn't is listed without its diff (Truncated).
+func (b *BitbucketClient) ListFiles(ctx context.Context, pr *PR) (FileList, error) {
+	files, err := b.Files(ctx, pr)
+	l := FileList{Files: files}
+	if err != nil {
+		return l, err
+	}
+	stats, err := b.diffstat(ctx, b.prPath(pr.Ref)+"/diffstat?pagelen=100")
+	if err != nil {
+		if ctx.Err() != nil {
+			return l, ctx.Err()
+		}
+		l.Incomplete = "the bot couldn't check Bitbucket's diff against its list of changed files"
+		if s := statusOf(err); s != 0 {
+			l.Incomplete += fmt.Sprintf(" (status %d)", s)
+		}
+	}
+	have := map[string]bool{}
+	for _, f := range files {
+		have[unquoteGitPath(f.Path)] = true
+	}
+	for _, s := range stats {
+		f := diff.File{Path: s.path(), OldPath: s.path(), Status: diff.Modified, Truncated: true}
+		if f.Path == "" || have[f.Path] {
+			continue
+		}
+		switch {
+		case s.Old == nil:
+			f.Status = diff.Added
+		case s.New == nil:
+			f.Status = diff.Deleted
+		case s.Old.Path != s.New.Path:
+			f.Status, f.OldPath = diff.Renamed, s.Old.Path
+		}
+		l.Files = append(l.Files, f)
+		l.Found++
+	}
+	return l, nil
+}
+
+// unquoteGitPath is the plain form of a path that git quoted in a diff
+// because of its characters, such as "b/caf\303\251.go".
+func unquoteGitPath(p string) string {
+	u, err := strconv.Unquote(p)
+	if err != nil {
+		return p
+	}
+	if s, ok := strings.CutPrefix(u, "a/"); ok {
+		return s
+	}
+	return strings.TrimPrefix(u, "b/")
+}
+
 func (b *BitbucketClient) FileContent(ctx context.Context, pr *PR, path, ref string) ([]byte, error) {
 	r := *b.r
 	r.accept = "*/*"
@@ -162,6 +217,12 @@ func (b *BitbucketClient) FileContent(ctx context.Context, pr *PR, path, ref str
 
 // pages follows Bitbucket's "next" links.
 func (b *BitbucketClient) pages(ctx context.Context, path string, each func(values json.RawMessage) error) error {
+	_, err := b.pagesCut(ctx, path, each)
+	return err
+}
+
+// pagesCut is pages, and reports whether there were more than it reads.
+func (b *BitbucketClient) pagesCut(ctx context.Context, path string, each func(values json.RawMessage) error) (cut bool, err error) {
 	next := path
 	for i := 0; next != "" && i < 100; i++ {
 		var page struct {
@@ -169,43 +230,68 @@ func (b *BitbucketClient) pages(ctx context.Context, path string, each func(valu
 			Next   string          `json:"next"`
 		}
 		if _, err := b.r.do(ctx, "GET", next, nil, &page); err != nil {
-			return err
+			return false, err
 		}
 		if err := each(page.Values); err != nil {
-			return err
+			return false, err
 		}
 		next = page.Next
 	}
-	return nil
+	return next != "", nil
 }
 
-func (b *BitbucketClient) ChangedPaths(ctx context.Context, pr *PR, from, to string) ([]string, error) {
-	var out []string
-	// topic=false compares the two commits directly, not via merge base.
-	spec := url.PathEscape(to) + ".." + url.PathEscape(from)
-	err := b.pages(ctx, b.repoPath(pr.Repo)+"/diffstat/"+spec+"?topic=false&pagelen=100", func(values json.RawMessage) error {
-		var page []struct {
-			New *struct {
-				Path string `json:"path"`
-			} `json:"new"`
-			Old *struct {
-				Path string `json:"path"`
-			} `json:"old"`
-		}
+type bbStatPath struct {
+	Path string `json:"path"`
+}
+
+// bbStat is a changed file in a diffstat.
+type bbStat struct {
+	New *bbStatPath `json:"new"`
+	Old *bbStatPath `json:"old"`
+}
+
+func (s bbStat) path() string {
+	switch {
+	case s.New != nil:
+		return s.New.Path
+	case s.Old != nil:
+		return s.Old.Path
+	}
+	return ""
+}
+
+// diffstat reads all pages of a diffstat, or fails with ErrFileListCut and
+// the files read so far.
+func (b *BitbucketClient) diffstat(ctx context.Context, path string) ([]bbStat, error) {
+	var out []bbStat
+	cut, err := b.pagesCut(ctx, path, func(values json.RawMessage) error {
+		var page []bbStat
 		if err := json.Unmarshal(values, &page); err != nil {
 			return err
 		}
-		for _, d := range page {
-			switch {
-			case d.New != nil:
-				out = append(out, d.New.Path)
-			case d.Old != nil:
-				out = append(out, d.Old.Path)
-			}
-		}
+		out = append(out, page...)
 		return nil
 	})
+	if err == nil && cut {
+		err = ErrFileListCut
+	}
 	return out, err
+}
+
+func (b *BitbucketClient) ChangedPaths(ctx context.Context, pr *PR, from, to string) ([]string, error) {
+	// topic=false compares the two commits directly, not via merge base.
+	spec := url.PathEscape(to) + ".." + url.PathEscape(from)
+	stats, err := b.diffstat(ctx, b.repoPath(pr.Repo)+"/diffstat/"+spec+"?topic=false&pagelen=100")
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, s := range stats {
+		if p := s.path(); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out, nil
 }
 
 type bbComment struct {

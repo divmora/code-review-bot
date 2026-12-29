@@ -52,6 +52,10 @@ func TestGitLabWithheldDiffs(t *testing.T) {
 				{"old_path":"lost.php","new_path":"lost.php","diff":"","too_large":true}]`)
 			return
 		}
+		if strings.HasSuffix(r.URL.Path, "/merge_requests/7") {
+			_, _ = io.WriteString(w, `{"changes_count":"11"}`)
+			return
+		}
 		_, p, _ := strings.Cut(r.URL.Path, "/repository/files/")
 		c, ok := contents[r.URL.Query().Get("ref")+" "+strings.TrimSuffix(p, "/raw")]
 		if !ok {

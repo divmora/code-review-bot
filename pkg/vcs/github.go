@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -69,6 +70,7 @@ func (g *GitHubClient) GetPR(ctx context.Context, ref Ref) (*PR, error) {
 		State   string `json:"state"` // open, closed
 		Merged  bool   `json:"merged"`
 		HTMLURL string `json:"html_url"`
+		Changed int    `json:"changed_files"`
 		User    struct {
 			Login string `json:"login"`
 		} `json:"user"`
@@ -91,6 +93,7 @@ func (g *GitHubClient) GetPR(ctx context.Context, ref Ref) (*PR, error) {
 	return &PR{
 		Ref: ref, Title: v.Title, Body: v.Body, Author: v.User.Login, Draft: v.Draft, URL: v.HTMLURL,
 		BaseBranch: v.Base.Ref, HeadBranch: v.Head.Ref, BaseSHA: v.Base.SHA, HeadSHA: v.Head.SHA, State: state,
+		ChangedFiles: strconv.Itoa(v.Changed),
 	}, nil
 }
 
@@ -116,6 +119,29 @@ func (g *GitHubClient) pages(ctx context.Context, path string, each func(page []
 	return nil
 }
 
+const (
+	maxGitHubFiles   = 3000 // files listed of a PR
+	maxGitHubCompare = 300  // files listed of a comparison
+)
+
+// ListFiles implements FileLister: GitHub lists at most 3000 files.
+func (g *GitHubClient) ListFiles(ctx context.Context, pr *PR) (FileList, error) {
+	files, err := g.Files(ctx, pr)
+	l := FileList{Files: files}
+	if err != nil {
+		return l, err
+	}
+	total, _ := strconv.Atoi(pr.ChangedFiles)
+	switch {
+	case total > len(files):
+		l.Incomplete = cutList("GitHub", pr.ChangedFiles, len(files))
+	case len(files) >= maxGitHubFiles:
+		l.Incomplete = fmt.Sprintf("GitHub lists at most %d changed files", maxGitHubFiles)
+	}
+	return l, nil
+}
+
+// Files lists the changed files, at most 3000 (see ListFiles).
 func (g *GitHubClient) Files(ctx context.Context, pr *PR) ([]diff.File, error) {
 	var out []diff.File
 	err := g.pages(ctx, fmt.Sprintf("/repos/%s/pulls/%d/files?per_page=100", repoPath(pr.Repo), pr.Number), func(raw []byte) error {
@@ -179,6 +205,9 @@ func (g *GitHubClient) ChangedPaths(ctx context.Context, pr *PR, from, to string
 	}
 	if _, err := g.r.do(ctx, "GET", fmt.Sprintf("/repos/%s/compare/%s...%s?per_page=300", repoPath(pr.Repo), url.PathEscape(from), url.PathEscape(to)), nil, &v); err != nil {
 		return nil, err
+	}
+	if len(v.Files) >= maxGitHubCompare {
+		return nil, fmt.Errorf("%w: GitHub compares at most %d files", ErrFileListCut, maxGitHubCompare)
 	}
 	out := make([]string, 0, len(v.Files))
 	for _, f := range v.Files {

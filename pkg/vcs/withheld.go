@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/divmora/code-review-bot/pkg/diff"
 )
@@ -25,6 +26,7 @@ const (
 	// A deleted file is reviewed in parts, so more of it is of use.
 	maxWithheldDeletion = 2 << 20
 	withheldWorkers     = 6
+	maxWithheldTotal    = 128 << 20 // all computed diffs together
 )
 
 // fillWithheld computes the hunks of the truncated files. A file it can't do
@@ -32,9 +34,10 @@ const (
 func fillWithheld(ctx context.Context, files []diff.File, base, head string, content func(ctx context.Context, path, ref string) ([]byte, error)) {
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, withheldWorkers)
+	var total atomic.Int64
 	for i := range files {
 		f := &files[i]
-		if !f.Truncated {
+		if !f.Truncated || f.TruncatedWhy != "" {
 			continue
 		}
 		wg.Add(1)
@@ -42,7 +45,7 @@ func fillWithheld(ctx context.Context, files []diff.File, base, head string, con
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			if err := fillOne(ctx, f, base, head, content); err != nil {
+			if err := fillOne(ctx, f, base, head, &total, content); err != nil {
 				f.TruncatedWhy = err.Error()
 			}
 		}()
@@ -50,7 +53,7 @@ func fillWithheld(ctx context.Context, files []diff.File, base, head string, con
 	wg.Wait()
 }
 
-func fillOne(ctx context.Context, f *diff.File, base, head string, content func(ctx context.Context, path, ref string) ([]byte, error)) error {
+func fillOne(ctx context.Context, f *diff.File, base, head string, total *atomic.Int64, content func(ctx context.Context, path, ref string) ([]byte, error)) error {
 	if base == "" || head == "" {
 		return errors.New("the commits to compare are unknown")
 	}
@@ -94,6 +97,9 @@ func fillOne(ctx context.Context, f *diff.File, base, head string, content func(
 	}
 	if len(patch) > limit {
 		return fmt.Errorf("the change itself is over %d KB", limit>>10)
+	}
+	if total.Add(int64(len(patch))) > maxWithheldTotal {
+		return fmt.Errorf("the withheld changes are over %d MB together", maxWithheldTotal>>20)
 	}
 	h, err := diff.ParsePatch(patch)
 	if err != nil {

@@ -63,6 +63,9 @@ type PR struct {
 	URL        string
 	// State is open, closed or merged ("" when unknown, e.g. local).
 	State string
+	// ChangedFiles is how many files the code host says the PR changes (""
+	// when it doesn't say). GitLab's ends in "+" when there are more.
+	ChangedFiles string
 }
 
 // PR states.
@@ -158,11 +161,13 @@ func (pc *PostedComment) addReply(body string) {
 type Client interface {
 	Platform() string
 	GetPR(ctx context.Context, ref Ref) (*PR, error)
-	// Files lists changed files with parsed hunks.
+	// Files lists changed files with parsed hunks. A very large PR's list
+	// can be incomplete: use the ListFiles function to know.
 	Files(ctx context.Context, pr *PR) ([]diff.File, error)
 	// FileContent returns a file at a commit, or ErrNotFound.
 	FileContent(ctx context.Context, pr *PR, path, ref string) ([]byte, error)
-	// ChangedPaths lists paths changed between two commits.
+	// ChangedPaths lists paths changed between two commits, all of them: it
+	// fails with ErrFileListCut when the code host lists only some.
 	ChangedPaths(ctx context.Context, pr *PR, from, to string) ([]string, error)
 	BotState(ctx context.Context, pr *PR) (*BotState, error)
 	// PostInline posts comments. Comments the host rejects (for example
@@ -395,6 +400,8 @@ func statusOf(err error) int {
 	return 0
 }
 
+const maxResponse = 64 << 20
+
 // do sends a request. out may be nil, *[]byte (raw body) or a JSON target.
 func (r *rest) do(ctx context.Context, method, path string, in, out any) (http.Header, error) {
 	var body io.Reader
@@ -433,10 +440,13 @@ func (r *rest) do(ctx context.Context, method, path string, in, out any) (http.H
 		if err != nil {
 			return nil, fmt.Errorf("%s %s %s: %w", r.name, method, path, err)
 		}
-		data, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+		data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
 		_ = resp.Body.Close()
 		if err != nil {
 			return nil, err
+		}
+		if len(data) > maxResponse { // a part of it must not pass as all of it
+			return nil, fmt.Errorf("%s %s %s: the response is over %d MB", r.name, method, path, maxResponse>>20)
 		}
 		if (resp.StatusCode == 429 || resp.StatusCode >= 500 || isSecondaryRateLimit(resp, data)) && attempt < 3 {
 			wait := time.Duration(1<<attempt) * 2 * time.Second

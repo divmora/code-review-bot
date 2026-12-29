@@ -144,7 +144,11 @@ type Result struct {
 	Reviewed      []string      `json:"reviewed"`
 	Unchanged     []string      `json:"unchanged,omitempty"` // skipped by incremental review
 	Skipped       []SkippedFile `json:"skipped,omitempty"`
-	Errors        []string      `json:"errors,omitempty"` // failed batches (partial review)
+	// FilesIncomplete: the code host's list of changed files was cut short,
+	// with why (issue #155). The PR has files that are in none of the lists
+	// here, so it can't be approved. "" when every file is known.
+	FilesIncomplete string   `json:"files_incomplete,omitempty"`
+	Errors          []string `json:"errors,omitempty"` // failed batches (partial review)
 	// Truncated lists the model calls whose answer was cut off at
 	// max_tokens and what was done about it (a retry with a higher limit,
 	// a split batch), so operators can tune max_tokens and batch_tokens.
@@ -275,7 +279,10 @@ type Input struct {
 	// Commits are the PR's commits, oldest first (nil when unknown).
 	Commits []vcs.Commit
 	Files   []diff.File
-	Repo    config.RepoConfig
+	// FilesIncomplete says why files are missing from Files ("" when it has
+	// all of the PR's files).
+	FilesIncomplete string
+	Repo            config.RepoConfig
 	// Content returns a file's new-side content for context; may be nil.
 	Content func(ctx context.Context, path string) ([]byte, error)
 	// OnlyPaths restricts review to these paths (incremental); nil = all.
@@ -372,7 +379,7 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 	if in.PR != nil {
 		res.HeadSHA, res.BaseSHA = in.PR.HeadSHA, in.PR.BaseSHA
 	}
-	res.IncrementalOf = in.IncrementalFrom
+	res.IncrementalOf, res.FilesIncomplete = in.IncrementalFrom, in.FilesIncomplete
 	for _, g := range in.Guidelines {
 		res.Guidelines = append(res.Guidelines, g.Path)
 	}
@@ -1554,7 +1561,7 @@ func (e *Engine) noScores(res *Result, in Input, why string) {
 // not when it changed something the bot couldn't read, or when nothing of
 // the PR has been reviewed (issue #140).
 func (e *Engine) nothingToScore(res *Result, in Input) {
-	unread := slices.ContainsFunc(res.Skipped, func(s SkippedFile) bool {
+	unread := res.FilesIncomplete != "" || slices.ContainsFunc(res.Skipped, func(s SkippedFile) bool {
 		return s.Unreviewed() && (in.OnlyPaths == nil || in.OnlyPaths[s.Path])
 	})
 	if !unread && res.Coverage.Reviewed > 0 {

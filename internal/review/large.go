@@ -46,6 +46,9 @@ type Coverage struct {
 	Reviewed int `json:"reviewed"` // of them reviewed, at their current content
 	// OverLimit are the files left out because of max_files.
 	OverLimit int `json:"over_limit,omitempty"`
+	// Incomplete: the PR has more changed files than Files, which the code
+	// host didn't list.
+	Incomplete bool `json:"incomplete,omitempty"`
 	// Commits are the commits the files were reviewed at, the latest last.
 	Commits []CommitCoverage `json:"commits,omitempty"`
 }
@@ -415,7 +418,7 @@ func (r *Result) cover(in Input, unread map[string]bool) {
 			r.covered[p] = r.HeadSHA
 		}
 	}
-	c := &Coverage{Files: len(in.Files), Reviewed: len(r.covered)}
+	c := &Coverage{Files: len(in.Files), Reviewed: len(r.covered), Incomplete: r.FilesIncomplete != ""}
 	r.pending = len(unread)
 	for _, s := range r.Skipped {
 		switch s.Reason {
@@ -455,7 +458,7 @@ const maxCoverageCommits = 5
 // String is the coverage in words: "270 of 400 changed files reviewed (120
 // at `abc12345`, 150 at `def67890`)".
 func (c *Coverage) String() string {
-	s := fmt.Sprintf("%d of %s reviewed", c.Reviewed, plural(c.Files, "changed file", "changed files"))
+	s := fmt.Sprintf("%d of %s reviewed", c.Reviewed, c.of(c.Files))
 	cs := c.Commits
 	var parts []string
 	if n := len(cs) - maxCoverageCommits; n > 0 {
@@ -473,6 +476,24 @@ func (c *Coverage) String() string {
 		return s
 	}
 	return s + " (" + strings.Join(parts, ", ") + ")"
+}
+
+// of is n changed files in words, "at least" n when some aren't listed.
+func (c *Coverage) of(n int) string {
+	s := plural(n, "changed file", "changed files")
+	if c.Incomplete {
+		return "at least " + s
+	}
+	return s
+}
+
+// filesMissing tells the PR's readers that the code host didn't list all of
+// its files ("" when it did).
+func (r *Result) filesMissing() string {
+	if r.FilesIncomplete == "" {
+		return ""
+	}
+	return escapeInline(r.FilesIncomplete) + ". The missing files weren't reviewed and aren't among the skipped files. The bot doesn't approve this pull request while files are missing, whatever `path_filters` exclude. Splitting it up helps."
 }
 
 // partlyReviewed tells the PR's readers that files were left out ("" when
@@ -502,10 +523,10 @@ func (r *Result) scoresCover() string {
 			files--
 		}
 	}
-	if r.Coverage.Reviewed >= files {
+	if r.Coverage.Reviewed >= files && !r.Coverage.Incomplete {
 		return ""
 	}
-	return fmt.Sprintf("Based on %d of %s; the others weren't reviewed.", r.Coverage.Reviewed, plural(files, "changed file", "changed files"))
+	return fmt.Sprintf("Based on %d of %s; the others weren't reviewed.", r.Coverage.Reviewed, r.Coverage.of(files))
 }
 
 // encodeCovered packs the covered files for the summary's state: grouped by
