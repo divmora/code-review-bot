@@ -39,8 +39,8 @@ databases belong in the console. Don't add a long-running server here.
 2. With `Auto`: apply `auto_review` skip rules and skip an already-reviewed head SHA.
 3. `BotState` from the bot's summary comment: last reviewed SHA, stored file summaries (base64 JSON),
    fingerprints of existing inline comments.
-4. Incremental: `ChangedPaths(lastSHA, head)` limits which files are sent; on failure (force push)
-   fall back to a full review.
+4. Incremental: `ChangedPaths(lastSHA, head)` limits which files are sent; on failure (force push;
+   on GitHub whenever the head doesn't build on `lastSHA`, issue #157) fall back to a full review.
 5. `review.Engine.Run`: filter → the riskiest `max_files` files (`large.go`, issue #137) → secret scan (all files) → fetch small files for context → token-budgeted
    batches (large files split by hunk) → cross-file context per batch (callers and callees from
    `git grep` in a checkout with the head commit; `crossfile.go`) → parallel LLM calls with `reviewSchema` → **validate every

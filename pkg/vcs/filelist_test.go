@@ -223,7 +223,7 @@ func TestGitHubCutFileList(t *testing.T) {
 	compared := 299
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.URL.Path, "/compare/") {
-			_, _ = io.WriteString(w, `{"files":[`+strings.Repeat(`{"filename":"a.go"},`, compared-1)+`{"filename":"b.go"}]}`)
+			_, _ = io.WriteString(w, `{"status":"ahead","files":[`+strings.Repeat(`{"filename":"a.go"},`, compared-1)+`{"filename":"b.go"}]}`)
 			return
 		}
 		_, _ = io.WriteString(w, `[{"filename":"a.go","status":"modified","changes":1,"patch":"@@ -1 +1 @@\n-a\n+b"}]`)
@@ -242,6 +242,21 @@ func TestGitHubCutFileList(t *testing.T) {
 	compared = 300
 	if _, err := c.ChangedPaths(context.Background(), &PR{Ref: Ref{Repo: "o/r"}}, "a", "b"); !errors.Is(err, ErrFileListCut) {
 		t.Errorf("300 files: %v", err)
+	}
+}
+
+// GitHub compares with the merge base, so after a force-push its list lacks
+// the files that only the dropped commits changed (issue #157).
+func TestGitHubChangedPathsAfterForcePush(t *testing.T) {
+	for status, ok := range map[string]bool{"ahead": true, "identical": true, "diverged": false, "behind": false, "": false} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = fmt.Fprintf(w, `{"status":%q,"files":[{"filename":"README.md"}]}`, status)
+		}))
+		paths, err := NewGitHub(srv.URL, StaticToken("t")).ChangedPaths(context.Background(), &PR{Ref: Ref{Repo: "o/r"}}, "a", "b")
+		srv.Close()
+		if ok && (err != nil || len(paths) != 1) || !ok && (err == nil || paths != nil) {
+			t.Errorf("status %q: %v %v", status, paths, err)
+		}
 	}
 }
 

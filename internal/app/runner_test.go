@@ -63,6 +63,7 @@ type fakeGitHub struct {
 	summary     string
 	inline      []string
 	compare     []string
+	diverged    bool // the head was force-pushed: it doesn't build on the last one
 	prPatches   []map[string]any
 	statuses    []map[string]any
 	state       string // "" = open
@@ -187,7 +188,11 @@ func (g *fakeGitHub) handler(t *testing.T) http.Handler {
 			for _, f := range g.compare {
 				items = append(items, fmt.Sprintf(`{"filename":%q}`, f))
 			}
-			_, _ = io.WriteString(w, `{"files":[`+strings.Join(items, ",")+`]}`)
+			status := "ahead"
+			if g.diverged {
+				status = "diverged"
+			}
+			_, _ = io.WriteString(w, `{"status":"`+status+`","files":[`+strings.Join(items, ",")+`]}`)
 		case r.Method == "POST" && p == "/repos/o/r/pulls/7/reviews":
 			if g.rejectBatch {
 				w.WriteHeader(422)
@@ -317,6 +322,18 @@ func TestGitHubEndToEnd(t *testing.T) {
 	if len(gh.patched) != 1 || !strings.Contains(gh.patched[0], "reviewed_sha=head2") || out.Result.FileSummaries["app.go"] != "A now panics." {
 		t.Errorf("summary not updated in place: patched=%d summaries=%v", len(gh.patched), out.Result.FileSummaries)
 	}
+
+	// A force-push that drops a commit to app.go: GitHub's comparison lists
+	// only README.md, but app.go is not what was reviewed (issue #157).
+	gh.head, gh.diverged = "head2b", true
+	n = len(*prompts)
+	if _, err = r.Review(context.Background(), client, ref, Options{Auto: true, Post: true}); err != nil {
+		t.Fatal(err)
+	}
+	if len(*prompts) == n || !strings.Contains((*prompts)[n], `<file path="app.go"`) {
+		t.Errorf("after a force-push every file must be reviewed again")
+	}
+	gh.diverged = false
 
 	// Full review: identical findings are recognised as already posted.
 	gh.head = "head3"

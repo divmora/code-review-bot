@@ -197,14 +197,21 @@ func (g *GitHubClient) FileContent(ctx context.Context, pr *PR, path, ref string
 	return raw, err
 }
 
+// ChangedPaths fails when to doesn't build on from, as after a force-push.
+// GitHub compares to with the merge base of the two commits, not with from:
+// a file that only the dropped commits changed would be missing (issue #157).
 func (g *GitHubClient) ChangedPaths(ctx context.Context, pr *PR, from, to string) ([]string, error) {
 	var v struct {
-		Files []struct {
+		Status string `json:"status"` // of to against from: ahead, behind, diverged or identical
+		Files  []struct {
 			Filename string `json:"filename"`
 		} `json:"files"`
 	}
 	if _, err := g.r.do(ctx, "GET", fmt.Sprintf("/repos/%s/compare/%s...%s?per_page=300", repoPath(pr.Repo), url.PathEscape(from), url.PathEscape(to)), nil, &v); err != nil {
 		return nil, err
+	}
+	if v.Status != "ahead" && v.Status != "identical" {
+		return nil, fmt.Errorf("%s does not build on %s (GitHub's comparison status: %q)", to, from, v.Status)
 	}
 	if len(v.Files) >= maxGitHubCompare {
 		return nil, fmt.Errorf("%w: GitHub compares at most %d files", ErrFileListCut, maxGitHubCompare)
