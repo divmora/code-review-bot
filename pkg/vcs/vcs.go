@@ -167,7 +167,8 @@ type Client interface {
 	// FileContent returns a file at a commit, or ErrNotFound.
 	FileContent(ctx context.Context, pr *PR, path, ref string) ([]byte, error)
 	// ChangedPaths lists paths changed between two commits, all of them: it
-	// fails with ErrFileListCut when the code host lists only some.
+	// fails with ErrFileListCut when the code host lists only some, and on
+	// GitHub also when to doesn't build on from (a force-push).
 	ChangedPaths(ctx context.Context, pr *PR, from, to string) ([]string, error)
 	BotState(ctx context.Context, pr *PR) (*BotState, error)
 	// PostInline posts comments. Comments the host rejects (for example
