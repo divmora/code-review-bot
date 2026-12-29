@@ -345,6 +345,32 @@ func TestRunGivesCrossFileContext(t *testing.T) {
 	}
 }
 
+// Issue #159: the old jQuery is only in the deleted copy, the new one only in
+// package.json. The reviewer is shown what breaks, and that jQuery Migrate is
+// off by default.
+func TestOldCopyCaseShowsTheUpgrade(t *testing.T) {
+	cases := Filter(builtinCases(t), []string{"javascript/major-upgrade-old-copy-deleted"})
+	if len(cases) != 1 {
+		t.Fatalf("%d cases", len(cases))
+	}
+	rc, _ := config.ParseRepoConfig(nil, config.RepoConfig{})
+	off := false
+	limits := config.Review{Concurrency: 1, BatchTokens: 40000, MaxFiles: 100, FullFileMaxLines: 800, Verify: &off,
+		CrossFile: config.CrossFile{MaxSymbols: 16, MaxCallSites: 3, MaxTokens: 6000}}
+	m := &capture{}
+	if _, err := Run(context.Background(), []Model{{Name: "fake:capture", Review: m}}, cases, Options{Limits: limits, Repo: rc, Logger: quiet}); err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(m.prompts, "\n")
+	for _, want := range []string{`<upgrade_note library="jquery" from="2.1.4" to="3.7.1" line="7">`, "public/bower_components/jquery/.bower.json, which this pull request deletes",
+		`<still_used name="andSelf"`, `<still_used name="swap"`, `<loaded at="views/report.ejs:7">`,
+		`<set at="config/assets.js:6">jqueryMigrate: process.env.JQUERY_MIGRATE === '1',</set>`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("prompts lack %q", want)
+		}
+	}
+}
+
 // Issue #139: the reviewer of the Laravel case is shown both calls that break,
 // in a file the diff doesn't touch, without the model naming them.
 func TestLaravelCaseShowsBothCalls(t *testing.T) {

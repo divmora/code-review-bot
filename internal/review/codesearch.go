@@ -267,6 +267,23 @@ func FindGitSearch(ctx context.Context, dir, head, base string) (s *GitSearch, a
 	return nil, false, "the git checkout in the working directory has neither the PR's head nor its base commit (fetch it, or check out the head commit)"
 }
 
+// GitSearchAt searches the commit sha of the checkout at dir, or returns nil
+// when it isn't there.
+func GitSearchAt(ctx context.Context, dir, sha string) CodeSearch {
+	if sha == "" {
+		return nil
+	}
+	top, err := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "--show-toplevel").Output()
+	if err != nil {
+		return nil
+	}
+	root := strings.TrimSpace(string(top))
+	if exec.CommandContext(ctx, "git", "-C", root, "cat-file", "-e", sha+"^{commit}").Run() != nil {
+		return nil
+	}
+	return &GitSearch{Dir: root, Rev: sha}
+}
+
 // MapSearch searches files held in memory (codereview eval, tests).
 type MapSearch map[string][]byte
 

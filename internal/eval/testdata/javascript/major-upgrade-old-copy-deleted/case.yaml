@@ -1,0 +1,20 @@
+title: "Move jQuery to npm"
+description: |
+  Serves jQuery from the npm package instead of the old bower copy. jQuery
+  Migrate can be loaded if a page needs it.
+language: javascript
+# Issue #159: the old version is only in the deleted bower copy, the new one
+# only in package.json. public/js/grid.js, which the diff doesn't touch, still
+# calls .andSelf() and $.swap(), and jQuery Migrate is off by default.
+expect:
+  - id: removed-jquery-functions
+    path: package.json
+    start_line: 7
+    categories: [bug, reliability]
+    note: "public/js/grid.js still calls .andSelf() and $.swap(), which jQuery 3 removed; Migrate is off by default, so this is major."
+acceptable:
+  - id: same-problem-on-the-page
+    path: views/report.ejs
+    start_line: 5
+    end_line: 8
+    note: "The same problem, reported where the page loads jQuery."

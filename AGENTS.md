@@ -47,6 +47,8 @@ databases belong in the console. Don't add a long-running server here.
    comment against the diff** → thresholds by profile → dedupe by fingerprint → rank → cap.
    A major library upgrade adds one call first, for the functions it removes and the calls it breaks; those
    found in the checkout go into the note of the file that makes the upgrade (`upgrades.go`).
+   Old and new version are matched over all changed files, excluded ones too (`upgrades_find.go`, issue #159);
+   an old version that is still loaded elsewhere means no upgrade.
    Lookups that don't finish are kept in the state for the next review (`upgrades_undone.go`, issue #146).
 6. Walkthrough call (`summarySchema`); on failure a basic summary is generated.
 7. With `Post`: re-read the head first; if it moved, post nothing (no comments, summary, labels or

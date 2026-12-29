@@ -333,6 +333,9 @@ type Input struct {
 	SearchSource string
 	SearchAtBase bool
 	SearchNote   string
+	// SearchBase reads the base commit, for what the change replaces; nil
+	// when the checkout doesn't have it.
+	SearchBase CodeSearch
 }
 
 // Engine runs reviews.
@@ -384,7 +387,9 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 		res.Guidelines = append(res.Guidelines, g.Path)
 	}
 
-	lateNotes := e.finishUpgrades(ctx, &in, res)
+	ups := e.findUpgrades(ctx, in)
+	in.reviewUpgrades(ups)
+	lateNotes := e.finishUpgrades(ctx, &in, res, ups)
 
 	var files, removals, all []*diff.File // all: the reviewable files that don't only remove lines
 	byPath := map[string]*diff.File{}
@@ -420,7 +425,7 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 	}
 	// Above max_files the riskiest files are reviewed now and the others are
 	// left for the next review; until then they keep the bot from approving.
-	picked := selectFiles(files, all, in.OnlyPaths, e.Limits.MaxFiles)
+	picked := selectFiles(files, all, in.OnlyPaths, ups, e.Limits.MaxFiles)
 	files = picked.files
 	for _, f := range picked.left {
 		if in.PrevCovered[f.Path] != "" && !in.OnlyPaths[f.Path] {
@@ -455,7 +460,21 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 	for _, f := range files {
 		byPath[f.Path] = f
 	}
-	if len(files) == 0 {
+	everything := slices.Concat(files, res.left)
+	upNotes := e.checkUpgrades(ctx, in, res, in.upgradesOf(ups, everything))
+	for p, n := range lateNotes {
+		if upNotes == nil {
+			upNotes = map[string]string{}
+		}
+		upNotes[p] += n
+	}
+	// Files that aren't reviewed but hold the only place of an upgrade that
+	// breaks something: a finding needs a line to be on.
+	anchors := in.upgradeAnchors(res.Upgrades, upNotes)
+	for _, f := range anchors {
+		byPath[f.Path] = f
+	}
+	if len(files)+len(anchors) == 0 {
 		res.Summary = "No reviewable changes."
 		if len(res.Unchanged) > 0 {
 			res.Summary = "No new reviewable changes since the last review."
@@ -475,7 +494,6 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 
 	// Deterministic secret scan first, also of the files over max_files.
 	var findings []Finding
-	everything := slices.Concat(files, res.left)
 	for _, f := range everything {
 		findings = append(findings, scanSecrets(f)...)
 	}
@@ -486,17 +504,14 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 		res.CrossFile = xf.stats
 	}
 	notes := removalNotes(whole, parts, xf)
-	for p, n := range e.checkUpgrades(ctx, in, res, everything) {
-		notes[p] += n
-	}
-	for p, n := range lateNotes {
+	for p, n := range upNotes {
 		notes[p] += n
 	}
 	res.findLateUses(in)
 	for p, n := range e.constantNotes(ctx, in, files, contents) {
 		notes[p] += n
 	}
-	units := e.buildUnits(in, files, contents, notes, picked.compact)
+	units := e.buildUnits(in, slices.Concat(files, anchors), contents, notes, picked.compact)
 	batches := pack(units, e.Limits.BatchTokens-xf.reserve(e.Limits.BatchTokens), linkGroups(files))
 	for _, b := range batches {
 		seen := map[string]bool{}
