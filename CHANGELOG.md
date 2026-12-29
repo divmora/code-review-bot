@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.27.3](https://github.com/divmora/code-review-bot/compare/v0.27.2...v0.27.3) (2026-12-29)
+
+
+### Bug Fixes
+
+* **review:** recognise a major upgrade when the versions are in different files ([#160](https://github.com/divmora/code-review-bot/issues/160)) ([ec9fbeb](https://github.com/divmora/code-review-bot/commit/ec9fbebf2e189fde4b5706fe8718bd36b61898be)), refs [#159](https://github.com/divmora/code-review-bot/issues/159)
+* **vcs:** do a full review after a force-push on GitHub ([#162](https://github.com/divmora/code-review-bot/issues/162)) ([acca420](https://github.com/divmora/code-review-bot/commit/acca42061dcccff52968b81e34fa8838ad71d055)), refs [#157](https://github.com/divmora/code-review-bot/issues/157)
+
 ## [0.27.2](https://github.com/divmora/code-review-bot/compare/v0.27.1...v0.27.2) (2026-12-29)
 
 
