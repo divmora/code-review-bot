@@ -97,5 +97,14 @@ func skippedBlock(skipped []SkippedFile) string {
 // changeContext is what the review and verification prompts say about the
 // PR before its files: title, description, commits and files not shown.
 func changeContext(in Input, res *Result) string {
-	return prContext(in.PR) + commitsBlock(in.Commits) + skippedBlock(res.Skipped)
+	return prContext(in.PR) + commitsBlock(in.Commits) + skippedBlock(res.Skipped) + missingNote(res)
+}
+
+// missingNote keeps the review from reporting as missing what an unlisted
+// file may add.
+func missingNote(res *Result) string {
+	if res.FilesIncomplete == "" {
+		return ""
+	}
+	return "The change has more files than are listed here: the code host cut the list short. Don't report something as missing or not updated when an unlisted file could hold it.\n"
 }

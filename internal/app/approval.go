@@ -61,7 +61,7 @@ func (a Approval) Decide(res *review.Result) (verdict, reason string) {
 			unused++
 		}
 	}
-	if len(res.Reviewed) == 0 && n == 0 && unused == 0 {
+	if len(res.Reviewed) == 0 && n == 0 && unused == 0 && res.FilesIncomplete == "" {
 		return verdictUnknown, "nothing was reviewed"
 	}
 	if a.Block != "" {
@@ -79,6 +79,11 @@ func (a Approval) Decide(res *review.Result) (verdict, reason string) {
 	}
 	if len(res.Errors) > 0 { // part of the change wasn't reviewed
 		return verdictUnknown, "part of the review failed"
+	}
+	// Files nobody knows of can't be excluded: path_filters don't count here
+	// (issue #155).
+	if res.FilesIncomplete != "" {
+		return verdictUnknown, "the list of changed files is incomplete: " + res.FilesIncomplete
 	}
 	// Files the review skipped that the target branch's path_filters didn't
 	// exclude (generated, too large, ignored by default...) can

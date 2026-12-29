@@ -471,6 +471,8 @@ func TestBitbucketEndToEnd(t *testing.T) {
 			_, _ = io.WriteString(w, `{"title":"Add A","description":"adds A","source":{"branch":{"name":"feat"},"commit":{"hash":"1111111111111111111111111111111111111111"}},"destination":{"branch":{"name":"main"},"commit":{"hash":"2222222222222222222222222222222222222222"}},"author":{"nickname":"dev"},"links":{"html":{"href":"https://bitbucket.org/acme/web/pull-requests/7"}}}`)
 		case r.Method == "GET" && p == "/repositories/acme/web/refs/branches/main":
 			_, _ = io.WriteString(w, `{"target":{"hash":"3333333333333333333333333333333333333333"}}`)
+		case r.Method == "GET" && p == "/repositories/acme/web/pullrequests/7/diffstat":
+			_, _ = io.WriteString(w, `{"values":[]}`)
 		case r.Method == "GET" && p == "/repositories/acme/web/pullrequests/7/diff":
 			_, _ = io.WriteString(w, "diff --git a/app.go b/app.go\n--- a/app.go\n+++ b/app.go\n"+appPatch)
 		case r.Method == "GET" && strings.HasPrefix(p, "/repositories/acme/web/src/"):

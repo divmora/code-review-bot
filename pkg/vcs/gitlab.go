@@ -61,6 +61,7 @@ func (g *GitLabClient) GetPR(ctx context.Context, ref Ref) (*PR, error) {
 		SourceBranch   string `json:"source_branch"`
 		TargetBranch   string `json:"target_branch"`
 		SHA            string `json:"sha"`
+		ChangesCount   string `json:"changes_count"`
 		Author         struct {
 			Username string `json:"username"`
 		} `json:"author"`
@@ -89,7 +90,8 @@ func (g *GitLabClient) GetPR(ctx context.Context, ref Ref) (*PR, error) {
 		Draft: v.Draft || v.WorkInProgress, URL: v.WebURL,
 		BaseBranch: v.TargetBranch, HeadBranch: v.SourceBranch,
 		BaseSHA: v.DiffRefs.BaseSHA, HeadSHA: firstNonEmpty(v.DiffRefs.HeadSHA, v.SHA), StartSHA: v.DiffRefs.StartSHA,
-		State: map[string]string{"opened": StateOpen, "locked": StateOpen, "closed": StateClosed, "merged": StateMerged}[v.State],
+		State:        map[string]string{"opened": StateOpen, "locked": StateOpen, "closed": StateClosed, "merged": StateMerged}[v.State],
+		ChangedFiles: v.ChangesCount,
 	}, nil
 }
 
@@ -151,17 +153,51 @@ func (d glDiff) toFile() (diff.File, error) {
 	return f, nil
 }
 
-// Files lists the changed files. GitLab withholds the diff of a big file
-// (too_large, collapsed), so those are computed from the file's content.
+// Files lists the changed files (see ListFiles).
 func (g *GitLabClient) Files(ctx context.Context, pr *PR) ([]diff.File, error) {
+	l, err := g.ListFiles(ctx, pr)
+	return l.Files, err
+}
+
+// ListFiles implements FileLister. GitLab withholds the diff of a big file
+// (too_large, collapsed), so those are computed from the file's content. It
+// also cuts the list of a big change short; the missing files are then found
+// by comparing the folders of the two commits.
+func (g *GitLabClient) ListFiles(ctx context.Context, pr *PR) (FileList, error) {
 	files, err := g.apiFiles(ctx, pr)
 	if err != nil {
-		return files, err
+		return FileList{Files: files}, err
 	}
-	fillWithheld(ctx, files, pr.BaseSHA, pr.HeadSHA, func(ctx context.Context, path, ref string) ([]byte, error) {
+	l := FileList{Files: files}
+	count := pr.ChangedFiles
+	if count == "" { // GitLab fills it in some time after a push
+		var mr struct {
+			ChangesCount string `json:"changes_count"`
+		}
+		if _, err := g.r.do(ctx, "GET", g.mrPath(pr.Ref), nil, &mr); err != nil {
+			return l, fmt.Errorf("read the number of changed files: %w", err)
+		}
+		count = mr.ChangesCount
+	}
+	total, _ := strconv.Atoi(strings.TrimSuffix(count, "+"))
+	if strings.HasSuffix(count, "+") || total > len(files) {
+		changes, err := g.treeChanges(ctx, pr.Repo, pr.BaseSHA, pr.HeadSHA)
+		if err != nil {
+			l.Incomplete = cutList("GitLab", count, len(files)) + ", and the bot couldn't find the others: " + err.Error()
+		} else {
+			missing := missingFiles(files, changes)
+			for i := maxFoundDiffs; i < len(missing); i++ {
+				if missing[i].Truncated {
+					missing[i].TruncatedWhy = "too many files are missing from GitLab's list to compare them all"
+				}
+			}
+			l.Found, l.Files = len(missing), append(files, missing...)
+		}
+	}
+	fillWithheld(ctx, l.Files, pr.BaseSHA, pr.HeadSHA, func(ctx context.Context, path, ref string) ([]byte, error) {
 		return g.FileContent(ctx, pr, path, ref)
 	})
-	return files, ctx.Err()
+	return l, ctx.Err()
 }
 
 func (g *GitLabClient) apiFiles(ctx context.Context, pr *PR) ([]diff.File, error) {
@@ -210,9 +246,22 @@ func (g *GitLabClient) FileContent(ctx context.Context, pr *PR, path, ref string
 func (g *GitLabClient) ChangedPaths(ctx context.Context, pr *PR, from, to string) ([]string, error) {
 	var v struct {
 		Diffs []glDiff `json:"diffs"`
+		// Set when GitLab cut the diffs short, also at its size limits.
+		Timeout bool `json:"compare_timeout"`
 	}
 	if _, err := g.r.do(ctx, "GET", fmt.Sprintf("/projects/%s/repository/compare?from=%s&to=%s&straight=true", proj(pr.Repo), url.QueryEscape(from), url.QueryEscape(to)), nil, &v); err != nil {
 		return nil, err
+	}
+	if v.Timeout {
+		changes, err := g.treeChanges(ctx, pr.Repo, from, to)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrFileListCut, err)
+		}
+		out := make([]string, 0, len(changes))
+		for _, c := range changes {
+			out = append(out, c.path)
+		}
+		return out, nil
 	}
 	out := make([]string, 0, len(v.Diffs))
 	for _, d := range v.Diffs {

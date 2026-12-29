@@ -106,6 +106,8 @@ func (h *cfgHost) client(t *testing.T) (vcs.Client, vcs.Ref) {
 			_, _ = fmt.Fprintf(w, `{"title":"feat: x","state":%q,"source":{"branch":{"name":"feat"},"commit":{"hash":%q}},"destination":{"branch":{"name":"main"},"commit":{"hash":%q}}}`, state, cfgHead, cfgBase)
 		case p == "/repositories/o/r/refs/branches/main":
 			branch(`{"target":{"hash":%q}}`)
+		case p == "/repositories/o/r/pullrequests/7/diffstat":
+			_, _ = io.WriteString(w, `{"values":[]}`)
 		case p == "/repositories/o/r/pullrequests/7/diff":
 			for _, f := range []string{"app.go", "gen/x.go"} {
 				_, _ = fmt.Fprintf(w, "diff --git a/%[1]s b/%[1]s\n--- a/%[1]s\n+++ b/%[1]s\n%[2]s", f, appPatch)

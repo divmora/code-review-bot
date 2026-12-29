@@ -67,6 +67,10 @@ databases belong in the console. Don't add a long-running server here.
   when in doubt it blocks.
 - **An unreviewed file never passes as unchanged**: the summary's state keeps which files were read at which
   commit (`State.Covered`); an incremental review takes any other file, whether or not the push touched it.
+- **A cut file list never passes as the whole change** (`vcs.ListFiles`, issue #155): code hosts list only a
+  part of a very large PR. GitLab's missing files are found by comparing folders (`gitlab_tree.go`); while any
+  are missing, `Result.FilesIncomplete` blocks approval whatever `path_filters` say. `ChangedPaths` fails
+  (`ErrFileListCut`) rather than return a part, which makes the review a full one.
 - **PR content is untrusted**: prompts say so. Never let repo config choose arbitrary model
   endpoints; `allow_repo_model` only selects operator-defined profiles.
 - **Operator-only settings**: `review.approve` and `review.commands` come from the operator config

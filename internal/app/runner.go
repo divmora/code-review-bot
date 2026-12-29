@@ -176,7 +176,9 @@ func (r *Runner) setStatus(ctx context.Context, c vcs.Client, pr *vcs.PR, state,
 // "Reviewed: 2 comments · Quality 60 · Security 100 · Maintainability 72".
 func statusLine(res *review.Result, posted int) string {
 	s := "Reviewed"
-	if c := res.Coverage; c != nil && c.OverLimit > 0 {
+	if c := res.Coverage; c != nil && c.Incomplete {
+		s = fmt.Sprintf("Reviewed %d of at least %d files", c.Reviewed, c.Files)
+	} else if c != nil && c.OverLimit > 0 {
 		s = fmt.Sprintf("Reviewed %d of %d files", c.Reviewed, c.Files)
 	}
 	s += fmt.Sprintf(": %d comment", posted)
@@ -370,12 +372,18 @@ func (r *Runner) Review(ctx context.Context, c vcs.Client, ref vcs.Ref, opts Opt
 		}()
 	}
 
-	files, err := c.Files(ctx, pr)
+	list, err := vcs.ListFiles(ctx, c, pr)
 	if err != nil {
 		return nil, fmt.Errorf("list changed files: %w", err)
 	}
+	files := list.Files
+	if list.Incomplete != "" {
+		r.Logger.Warn("the list of changed files is incomplete; the PR can't be approved", "reason", list.Incomplete)
+	} else if list.Found > 0 {
+		r.Logger.Info("the code host's list of changed files was cut short; found the other files", "listed", len(files)-list.Found, "found", list.Found)
+	}
 
-	in := review.Input{PR: pr, Files: files, Repo: rc, Known: state.Fingerprints, Existing: state.Comments}
+	in := review.Input{PR: pr, Files: files, FilesIncomplete: list.Incomplete, Repo: rc, Known: state.Fingerprints, Existing: state.Comments}
 	in.Content = func(ctx context.Context, path string) ([]byte, error) {
 		return c.FileContent(ctx, pr, path, pr.HeadSHA)
 	}

@@ -244,6 +244,9 @@ func summaryMarkdown(res *Result, opts SummaryOptions, rows int, keepSummaries b
 	if opts.Ended != "" {
 		b.WriteString("> [!NOTE]\n> " + opts.Ended + "\n\n")
 	}
+	if s := res.filesMissing(); s != "" {
+		b.WriteString("> [!WARNING]\n> **The list of changed files is incomplete.** " + s + "\n\n")
+	}
 	if s := res.partlyReviewed(); s != "" {
 		b.WriteString("> [!NOTE]\n> **Partly reviewed.** " + s + "\n\n")
 	}
@@ -499,6 +502,9 @@ func Markdown(res *Result) string {
 	var b strings.Builder
 	b.WriteString("# Code review\n\n")
 	b.WriteString(strings.TrimSpace(res.Summary) + "\n\n")
+	if s := res.filesMissing(); s != "" {
+		b.WriteString("**The list of changed files is incomplete.** " + s + "\n\n")
+	}
 	if s := res.partlyReviewed(); s != "" {
 		b.WriteString("**Partly reviewed.** " + s + "\n\n")
 	}
@@ -603,6 +609,9 @@ func Text(res *Result, color bool) string {
 			}
 		}
 		b.WriteString("\n")
+	}
+	if s := res.filesMissing(); s != "" {
+		b.WriteString(paint("33", "the list of changed files is incomplete: ") + s + "\n")
 	}
 	if s := res.partlyReviewed(); s != "" {
 		b.WriteString(paint("33", "partly reviewed: ") + s + "\n")

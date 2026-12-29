@@ -45,6 +45,7 @@ func TestBitbucketMarkdownRoundTrip(t *testing.T) {
 }
 
 type fakeBB struct {
+	diffstat string // of the PR; "" is an empty answer
 	mu       sync.Mutex
 	posted   []map[string]any
 	puts     map[string]map[string]any
@@ -76,6 +77,8 @@ func (f *fakeBB) server(t *testing.T) *httptest.Server {
 			_, _ = io.WriteString(w, `{"hash":"2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}`)
 		case r.Method == "GET" && p == "/repositories/acme/web/pullrequests/7/diff":
 			_, _ = io.WriteString(w, "diff --git a/app.go b/app.go\n--- a/app.go\n+++ b/app.go\n@@ -1,3 +1,5 @@\n package app\n \n-func A() {}\n+func A() {\n+\tpanic(\"todo\")\n+}\n")
+		case r.Method == "GET" && p == "/repositories/acme/web/pullrequests/7/diffstat":
+			_, _ = io.WriteString(w, f.diffstat)
 		case r.Method == "GET" && strings.HasPrefix(p, "/repositories/acme/web/src/"):
 			if strings.HasSuffix(p, "/app.go") {
 				_, _ = io.WriteString(w, "package app\n\nfunc A() {\n\tpanic(\"todo\")\n}\n")
