@@ -1075,6 +1075,7 @@ func anchorTo(in *review.Input, state *vcs.BotState) {
 func (r *Runner) codeSearch(ctx context.Context, c vcs.Client, pr *vcs.PR, in *review.Input) {
 	if l, ok := c.(*vcs.LocalClient); ok {
 		in.Search, in.SearchSource = &review.GitSearch{Dir: l.Dir}, "working tree"
+		in.SearchBase = review.GitSearchAt(ctx, l.Dir, pr.BaseSHA)
 		return
 	}
 	s, atBase, note := review.FindGitSearch(ctx, ".", pr.HeadSHA, pr.BaseSHA)
@@ -1084,6 +1085,7 @@ func (r *Runner) codeSearch(ctx context.Context, c vcs.Client, pr *vcs.PR, in *r
 		return
 	}
 	in.Search, in.SearchAtBase, in.SearchSource = s, atBase, "git "+s.Rev
+	in.SearchBase = review.GitSearchAt(ctx, ".", pr.BaseSHA)
 	if atBase {
 		in.SearchSource += " (base commit)"
 	}

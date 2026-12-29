@@ -71,8 +71,8 @@ type changeSet struct {
 // PR's reviewable files, with those an earlier review covered: they decide
 // whether the PR is a large one and which edits are mechanical. first are
 // the paths that go before the others whatever their risk (nil for none):
-// what was pushed since the last review.
-func selectFiles(files, all []*diff.File, first map[string]bool, limit int) changeSet {
+// what was pushed since the last review. ups are the PR's major upgrades.
+func selectFiles(files, all []*diff.File, first map[string]bool, ups []UpgradeCheck, limit int) changeSet {
 	if len(all) <= limit {
 		return changeSet{files: files}
 	}
@@ -80,7 +80,7 @@ func selectFiles(files, all []*diff.File, first map[string]bool, limit int) chan
 	for _, f := range files {
 		risk[f.Path] = riskOf(f)
 	}
-	for _, u := range majorUpgrades(files) {
+	for _, u := range ups {
 		risk[u.Path] = riskUpgrade
 	}
 	ranked := slices.Clone(files)

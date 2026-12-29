@@ -7,8 +7,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-
-	"github.com/divmora/code-review-bot/pkg/diff"
 )
 
 // Lookups of a major upgrade that a review couldn't finish (issue #146) are
@@ -94,20 +92,21 @@ func sameUpgrade(a, b UpgradeCheck) bool {
 // one wouldn't check the upgrade again anyway. A file with uses found counts
 // as changed, so that it is reviewed again with them; the notes for the
 // prompt are by path.
-func (e *Engine) finishUpgrades(ctx context.Context, in *Input, res *Result) map[string]string {
+func (e *Engine) finishUpgrades(ctx context.Context, in *Input, res *Result, ups []UpgradeCheck) map[string]string {
 	if in.OnlyPaths == nil || len(in.PrevUpgrades) == 0 || !e.Limits.CrossFile.On() {
 		return nil
 	}
-	var files []*diff.File
+	left := map[string]bool{}
 	for i := range in.Files {
 		f := &in.Files[i]
 		// Files this review reads get the whole check.
-		if skipReason(f, &in.Repo) == "" && !in.OnlyPaths[f.Path] && (in.PrevCovered == nil || in.PrevCovered[f.Path] != "") {
-			files = append(files, f)
-		}
+		left[f.Path] = !in.OnlyPaths[f.Path] && (skipReason(f, &in.Repo) != "" || in.PrevCovered == nil || in.PrevCovered[f.Path] != "")
 	}
 	look := e.newAPILookup(*in, res)
-	for _, u := range majorUpgrades(files) {
+	for _, u := range ups {
+		if !left[u.Path] || u.Note != "" {
+			continue
+		}
 		i := slices.IndexFunc(in.PrevUpgrades, func(p UndoneLookups) bool {
 			return sameUpgrade(u, UpgradeCheck{Library: p.Library, From: p.From, To: p.To, Path: p.Path})
 		})
@@ -121,7 +120,9 @@ func (e *Engine) finishUpgrades(ctx context.Context, in *Input, res *Result) map
 		}
 		if names := p.lookups(); len(names) > 0 {
 			look.run(ctx, &u, names, p.Fold, []string{"only what the last review left"})
-			res.Upgrades = append(res.Upgrades, u)
+			if !u.nothingKnown() {
+				res.Upgrades = append(res.Upgrades, u)
+			}
 		}
 	}
 	if len(look.notes) > 0 {

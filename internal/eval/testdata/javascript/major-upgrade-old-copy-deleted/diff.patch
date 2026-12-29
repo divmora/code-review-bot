@@ -1,0 +1,51 @@
+diff --git a/config/assets.js b/config/assets.js
+index ae41b07..492205b 100644
+--- a/config/assets.js
++++ b/config/assets.js
+@@ -2,4 +2,6 @@
+ 
+ module.exports = {
+   cdn: process.env.ASSETS_CDN || '',
++  // Set to 1 to load jQuery Migrate while debugging old pages.
++  jqueryMigrate: process.env.JQUERY_MIGRATE === '1',
+ };
+diff --git a/package.json b/package.json
+index 2a99859..bdb18af 100644
+--- a/package.json
++++ b/package.json
+@@ -4,6 +4,7 @@
+   "version": "4.2.0",
+   "dependencies": {
+     "chosen-js": "^1.8.7",
++    "jquery": "3.7.1",
+     "lodash": "^4.17.21"
+   }
+ }
+diff --git a/public/bower_components/jquery/.bower.json b/public/bower_components/jquery/.bower.json
+deleted file mode 100644
+index e7b682b..0000000
+--- a/public/bower_components/jquery/.bower.json
++++ /dev/null
+@@ -1,6 +0,0 @@
+-{
+-  "name": "jquery",
+-  "version": "2.1.4",
+-  "main": "dist/jquery.js",
+-  "license": "MIT"
+-}
+diff --git a/views/report.ejs b/views/report.ejs
+index 390af8c..f0c8e7e 100644
+--- a/views/report.ejs
++++ b/views/report.ejs
+@@ -2,7 +2,10 @@
+ <html>
+ <body>
+ <div id="report"><div class="grid" hidden></div></div>
+-<script src="/bower_components/jquery/dist/jquery.min.js"></script>
++<script src="/js/jquery.min.js"></script>
++<% if (assets.jqueryMigrate) { %>
++<script src="/js/jquery-migrate.min.js"></script>
++<% } %>
+ <script src="/js/grid.js"></script>
+ </body>
+ </html>

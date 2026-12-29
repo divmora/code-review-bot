@@ -14,7 +14,6 @@ import (
 	"sync"
 
 	"github.com/divmora/code-review-bot/internal/llm"
-	"github.com/divmora/code-review-bot/pkg/diff"
 )
 
 // Major library upgrades. A change that raises a library to a new major
@@ -45,10 +44,12 @@ const (
 // functions it removes and which calls it may break.
 type UpgradeCheck struct {
 	Library string `json:"library"`
-	From    string `json:"from"`
+	From    string `json:"from"` // or unknownVersion
 	To      string `json:"to"`
 	Path    string `json:"path"` // where the change makes the upgrade
-	Line    int    `json:"line"`
+	Line    int    `json:"line"` // 0: the code host didn't show it
+	// FromPath is the file the old version was found in, when not in Path.
+	FromPath string `json:"from_path,omitempty"`
 	// LookedUp counts the removed names searched for (without the ones not
 	// done); StillUsed are the ones the repository still uses.
 	LookedUp  int          `json:"looked_up"`
@@ -62,6 +63,9 @@ type UpgradeCheck struct {
 	NotDone int `json:"not_done,omitempty"`
 	// Note says why the check didn't run, or not in full.
 	Note string `json:"note,omitempty"`
+
+	excluded bool   // Path isn't reviewed: only the line with the version is shown
+	compat   string // for the prompt: where a compatibility layer is loaded
 }
 
 // RemovedAPI is a function a major upgrade removes that is still used, or a
@@ -149,63 +153,6 @@ func majorOf(version string) (int, bool) {
 		}
 	}
 	return best, ok
-}
-
-// majorUpgrades finds the libraries whose major version the files raise,
-// each once: a project manifest says it better than a script tag.
-func majorUpgrades(files []*diff.File) []UpgradeCheck {
-	type dep struct {
-		version string
-		major   int
-	}
-	found := map[string]UpgradeCheck{}
-	var order []string
-	manifest := func(p string) bool {
-		return !vendoredRe.MatchString(p) && slices.Contains([]string{"package.json", "bower.json", "composer.json", "pyproject.toml", "Pipfile", "Gemfile"}, path.Base(p))
-	}
-	for _, f := range files {
-		old := map[string]dep{}
-		each := func(kind diff.LineKind, fn func(l diff.Line, key, name string, d dep)) {
-			for _, h := range f.Hunks {
-				for _, l := range h.Lines {
-					if l.Kind != kind || len(l.Text) > 500 {
-						continue
-					}
-					name, v, ok := depVersion(f.Path, l.Text)
-					if !ok {
-						continue
-					}
-					if m, ok := majorOf(v); ok {
-						fn(l, strings.ToLower(name), name, dep{v, m})
-					}
-				}
-			}
-		}
-		each(diff.Del, func(_ diff.Line, key, _ string, d dep) {
-			if o, ok := old[key]; !ok || d.major > o.major {
-				old[key] = d
-			}
-		})
-		each(diff.Add, func(l diff.Line, key, name string, d dep) {
-			o, ok := old[key]
-			if !ok || d.major <= o.major {
-				return
-			}
-			have, seen := found[key]
-			if seen && (manifest(have.Path) || !manifest(f.Path)) {
-				return
-			}
-			if !seen {
-				order = append(order, key)
-			}
-			found[key] = UpgradeCheck{Library: name, From: o.version, To: d.version, Path: f.Path, Line: l.NewNo}
-		})
-	}
-	out := make([]UpgradeCheck, 0, len(order))
-	for _, k := range order {
-		out = append(out, found[k])
-	}
-	return out
 }
 
 const upgradeSystem = `You know the changelogs and migration guides of common software libraries.
@@ -397,20 +344,32 @@ func ownCopy(p, library string) bool {
 	return strings.Contains("/"+strings.ToLower(p), "/bower_components/"+lib+"/")
 }
 
-// checkUpgrades looks for code that a major library upgrade in files
-// breaks. The notes to add to the prompt are by path. Problems are noted in
+// checkUpgrades looks for code that the major library upgrades in ups
+// break. The notes to add to the prompt are by path. Problems are noted in
 // the checks, never failing the review.
-func (e *Engine) checkUpgrades(ctx context.Context, in Input, res *Result, files []*diff.File) map[string]string {
-	ups := slices.DeleteFunc(majorUpgrades(files), func(u UpgradeCheck) bool {
+func (e *Engine) checkUpgrades(ctx context.Context, in Input, res *Result, ups []UpgradeCheck) map[string]string {
+	ups = slices.DeleteFunc(slices.Clone(ups), func(u UpgradeCheck) bool {
 		return slices.ContainsFunc(res.Upgrades, func(d UpgradeCheck) bool { return sameUpgrade(d, u) }) // finished by finishUpgrades
 	})
-	if len(ups) == 0 || !e.Limits.CrossFile.On() {
+	if len(ups) == 0 {
 		return nil
 	}
+	// Those with a note already are only reported.
+	var noted []UpgradeCheck
+	ups = slices.DeleteFunc(ups, func(u UpgradeCheck) bool {
+		if u.Note != "" {
+			noted = append(noted, u)
+		}
+		return u.Note != ""
+	})
 	// One slice to fill in, also for the result.
-	done := len(res.Upgrades)
-	res.Upgrades = append(res.Upgrades, ups...)
-	ups = res.Upgrades[done:]
+	done, n := len(res.Upgrades), len(ups)
+	res.Upgrades = slices.Concat(res.Upgrades, ups, noted)
+	ups = res.Upgrades[done : done+n]
+	defer func() { res.Upgrades = slices.DeleteFunc(res.Upgrades, UpgradeCheck.nothingKnown) }()
+	if n == 0 {
+		return nil
+	}
 	fail := func(us []UpgradeCheck, why string) {
 		for i := range us {
 			us[i].Note = why
@@ -424,34 +383,29 @@ func (e *Engine) checkUpgrades(ctx context.Context, in Input, res *Result, files
 		fail(ups[maxUpgrades:], fmt.Sprintf("not checked: only the first %d major upgrades are", maxUpgrades))
 		ups = ups[:maxUpgrades]
 	}
-	var b strings.Builder
-	b.WriteString("<upgrades>\n")
-	for _, u := range ups {
-		fmt.Fprintf(&b, "- %s: from %s to %s (in %s)\n", u.Library, u.From, u.To, path.Base(u.Path))
-	}
-	b.WriteString("</upgrades>\n\nList the removed functions and the changed calls of each library.")
 	var out upgradeOutput
-	resp, err := completeJSON(ctx, e.LLM, "library upgrades", llm.Request{
-		System:   upgradeSystem,
-		Messages: []llm.Message{{Role: llm.User, Content: b.String()}},
-		Schema:   upgradeSchema,
-	}, &out)
-	if resp != nil {
-		res.Usage = res.Usage.Add(resp.Usage)
-	}
-	if err != nil {
-		fail(ups, "not checked: "+truncate(escapeInline(err.Error()), 200))
-		return nil
+	if ask := slices.DeleteFunc(slices.Clone(ups), func(u UpgradeCheck) bool { return u.From == unknownVersion }); len(ask) > 0 {
+		var err error
+		if out, err = e.askUpgrades(ctx, res, ask); err != nil {
+			for i := range ups {
+				if ups[i].From != unknownVersion {
+					ups[i].Note = "not checked: " + truncate(escapeInline(err.Error()), 200)
+				}
+			}
+		}
 	}
 
 	look := e.newAPILookup(in, res)
 	for i := range ups {
 		u := &ups[i]
+		if u.Note != "" {
+			continue
+		}
 		var names, changes []removedName
 		seen := map[string]bool{}
 		from, _ := majorOf(u.From)
 		to, _ := majorOf(u.To)
-		lib := strings.ToLower(u.Library)
+		lib := libKey(u.Library)
 		fold := path.Base(u.Path) == "composer.json" // PHP ignores case in names
 		for v := from + 1; v <= to; v++ {
 			for _, n := range knownRemoved[lib][v] {
@@ -500,6 +454,26 @@ func (e *Engine) checkUpgrades(ctx context.Context, in Input, res *Result, files
 	return look.notes
 }
 
+// askUpgrades asks the model what the upgrades remove and change.
+func (e *Engine) askUpgrades(ctx context.Context, res *Result, ups []UpgradeCheck) (upgradeOutput, error) {
+	var b strings.Builder
+	b.WriteString("<upgrades>\n")
+	for _, u := range ups {
+		fmt.Fprintf(&b, "- %s: from %s to %s (in %s)\n", u.Library, u.From, u.To, path.Base(u.Path))
+	}
+	b.WriteString("</upgrades>\n\nList the removed functions and the changed calls of each library.")
+	var out upgradeOutput
+	resp, err := completeJSON(ctx, e.LLM, "library upgrades", llm.Request{
+		System:   upgradeSystem,
+		Messages: []llm.Message{{Role: llm.User, Content: b.String()}},
+		Schema:   upgradeSchema,
+	}, &out)
+	if resp != nil {
+		res.Usage = res.Usage.Add(resp.Usage)
+	}
+	return out, err
+}
+
 // apiLookup looks up what major upgrades remove and change, for a review.
 type apiLookup struct {
 	e       *Engine
@@ -508,6 +482,7 @@ type apiLookup struct {
 	changed map[string]bool // the files of the change
 	reader  *fileCache
 	notes   map[string]string // for the prompt, by path
+	webOnly bool              // leave out code that can't use a browser library
 }
 
 func (e *Engine) newAPILookup(in Input, res *Result) *apiLookup {
@@ -524,6 +499,8 @@ func (e *Engine) newAPILookup(in Input, res *Result) *apiLookup {
 func (l *apiLookup) run(ctx context.Context, u *UpgradeCheck, all []removedName, fold bool, why []string) {
 	ctx, cancel := context.WithTimeout(ctx, crossFileTime)
 	defer cancel()
+	// With no old version found there is less to go on, and .size() is common.
+	l.webOnly = u.From == unknownVersion && ecosystem(u.Path) == "web"
 	var undone []removedName
 	var tooCommon []string
 	var firstErr error
@@ -571,9 +548,14 @@ func (l *apiLookup) run(ctx context.Context, u *UpgradeCheck, all []removedName,
 	}
 	u.Note = strings.Join(why, "; ")
 	if len(u.StillUsed)+len(u.ChangedUsed) > 0 {
+		u.compat = l.compatLayer(ctx, u.Library)
 		l.notes[u.Path] += upgradeNote(*u, min(maxUpgradeTokens, max(l.e.Limits.CrossFile.MaxTokens, 1)))
 	}
 }
+
+// notWebExts are of languages that don't run in a browser and rarely hold
+// scripts that do.
+var notWebExts = setOf(".go", ".java", ".kt", ".scala", ".py", ".rb", ".rs", ".c", ".cc", ".cpp", ".h", ".hpp", ".cs", ".swift", ".sql", ".sh")
 
 // firstError is a, or b without one.
 func firstError(a, b error) error {
@@ -635,7 +617,7 @@ func (l *apiLookup) find(ctx context.Context, library string, names []removedNam
 		ok, done := paths[p]
 		if !done {
 			ext := path.Ext(p)
-			ok = ext != ".md" && ext != ".txt" && ext != ".rst" && usable(&l.in.Repo, p) && (!l.in.SearchAtBase || !l.changed[p]) && !ownCopy(p, library)
+			ok = ext != ".md" && ext != ".txt" && ext != ".rst" && usable(&l.in.Repo, p) && (!l.in.SearchAtBase || !l.changed[p]) && !ownCopy(p, library) && (!l.webOnly || !notWebExts[ext])
 			paths[p] = ok
 		}
 		return ok
@@ -812,9 +794,12 @@ lines elsewhere in the repository still have them (found by name; the code is un
   the version. Name each function, where it is used (path:line) and what to use instead. List every place, those given
   without their code too, as "found by name only, please check" (the reader does not know what you were shown), so that nobody fixes only some of them. This is a changed contract, not a
   speculative problem, and the uses being outside the diff is no reason to leave it out or to call it a false positive.
-- Severity major when the uses fail once this is merged. When the pull request also loads a compatibility layer that
-  brings them back (jQuery Migrate, @vue/compat), severity minor: they work only for as long as it stays, so say which to
-  fix before it is removed.
+- Severity major when the uses fail once this is merged. Severity minor when a compatibility layer that brings them back
+  (jQuery Migrate, @vue/compat) is always loaded with the new version: they work only for as long as it stays, so say
+  which to fix before it is removed. A layer behind a condition (a feature flag, a setting, an environment variable, a
+  debug mode) counts only when you can see that the condition is on by default. When it is off by default, or its default
+  isn't shown, the uses fail for whoever runs with the defaults: the severity stays major, and the finding says that the
+  layer isn't loaded by default. <compat_layer>, when given, has the lines that load it and those that set the condition.
 - Report nothing when no use is real.
 `
 
@@ -833,6 +818,16 @@ diff doesn't touch.
 func upgradeNote(u UpgradeCheck, maxTokens int) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "<upgrade_note library=%q from=%q to=%q line=\"%d\">\n%s", u.Library, u.From, u.To, u.Line, upgradeRules)
+	if u.FromPath != "" {
+		fmt.Fprintf(&b, "- The old version was in %s, which this pull request deletes, replaces or no longer loads.\n", u.FromPath)
+	}
+	if u.From == unknownVersion {
+		b.WriteString("- The library is new in this file, and no older copy was found. The uses suggest that the project had one: say that this is an assumption.\n")
+	}
+	if u.excluded {
+		b.WriteString("- This file isn't reviewed: only its line with the version is shown. Report nothing else about it.\n")
+	}
+	b.WriteString(u.compat)
 	if len(u.ChangedUsed) > 0 {
 		b.WriteString(changedRules)
 		if len(u.StillUsed) > 0 {
