@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.27.2](https://github.com/divmora/code-review-bot/compare/v0.27.1...v0.27.2) (2026-12-29)
+
+
+### Bug Fixes
+
+* **vcs:** never take a cut-short list of changed files for the whole change ([#156](https://github.com/divmora/code-review-bot/issues/156)) ([d8f9df7](https://github.com/divmora/code-review-bot/commit/d8f9df700e0801b2aca1ab60f82035c98d009989)), refs [#155](https://github.com/divmora/code-review-bot/issues/155)
+
 ## [0.27.1](https://github.com/divmora/code-review-bot/compare/v0.27.0...v0.27.1) (2026-12-28)
 
 
