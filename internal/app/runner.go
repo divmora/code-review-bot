@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 
@@ -998,7 +999,9 @@ const maxPrevFileChecks = 40
 
 // previousFindings are the findings open at the last review, each marked
 // Changed when the code it pointed at has changed since (or its file is
-// gone): those count as fixed unless reported again (issue #15). nil for
+// gone): those count as fixed unless reported again (issue #15). One whose
+// code is as it was, in a function that did change, gets that change in Near
+// for the engine to check (issue #169). nil for
 // summaries written before findings were kept.
 func (r *Runner) previousFindings(ctx context.Context, c vcs.Client, pr *vcs.PR, state *vcs.BotState) []review.PrevFinding {
 	if state == nil || len(state.State) == 0 {
@@ -1010,11 +1013,14 @@ func (r *Runner) previousFindings(ctx context.Context, c vcs.Client, pr *vcs.PR,
 	}
 	out := append([]review.PrevFinding{}, prev.Findings...)
 	from := state.ReviewedSHA
-	if from == "" || from == pr.HeadSHA {
+	unchecked := slices.ContainsFunc(out, func(p review.PrevFinding) bool { return p.CheckFrom != "" })
+	if from == "" || from == pr.HeadSHA && !unchecked {
 		return out // nothing changed since
 	}
 	var changed map[string]bool // nil: unknown (a force-push dropped the old commit)
-	if paths, err := c.ChangedPaths(ctx, pr, from, pr.HeadSHA); err == nil {
+	if from == pr.HeadSHA {
+		changed = map[string]bool{}
+	} else if paths, err := c.ChangedPaths(ctx, pr, from, pr.HeadSHA); err == nil {
 		changed = map[string]bool{}
 		for _, p := range paths {
 			changed[p] = true
@@ -1023,23 +1029,33 @@ func (r *Runner) previousFindings(ctx context.Context, c vcs.Client, pr *vcs.PR,
 	contents := map[string][]byte{}
 	gone := map[string]bool{}
 	checked := 0
-	olds := map[string][]byte{}
-	before := func(path string) []byte { // the file at the last review; nil: unknown
-		b, ok := olds[path]
+	type oldFile struct {
+		content []byte
+		err     error
+	}
+	olds := map[[2]string]oldFile{}
+	before := func(path, sha string) ([]byte, error) { // the file at an earlier commit
+		key := [2]string{path, sha}
+		o, ok := olds[key]
 		if !ok {
-			var err error
-			if b, err = c.FileContent(ctx, pr, path, from); err != nil {
-				r.Logger.Info("could not read a file as last reviewed", "path", path, "error", err)
-				b = nil
+			if o.content, o.err = c.FileContent(ctx, pr, path, sha); o.err != nil {
+				r.Logger.Info("could not read a file as last reviewed", "path", path, "error", o.err)
 			}
-			olds[path] = b
+			olds[key] = o
 		}
-		return b
+		return o.content, o.err
 	}
 	for i := range out {
 		p := &out[i]
-		if changed != nil && !changed[p.Path] {
+		if changed != nil && !changed[p.Path] && p.CheckFrom == "" {
 			continue // the file didn't change
+		}
+		since := p.CheckFrom
+		if since == "" {
+			since = from
+		}
+		if p.CodeHash != "" && !p.Removed {
+			p.CheckFrom = since // until the check below, and the engine's, are done
 		}
 		if _, ok := contents[p.Path]; !ok && !gone[p.Path] {
 			if checked >= maxPrevFileChecks {
@@ -1066,8 +1082,18 @@ func (r *Runner) previousFindings(ctx context.Context, c vcs.Client, pr *vcs.PR,
 			p.Changed = true
 		case p.CodeHash != "":
 			p.Changed = !review.CodeStillThere(contents[p.Path], *p)
-			if !p.Changed && changed != nil { // one of several copies may have been deleted
-				p.Changed = review.CopyRemoved(before(p.Path), contents[p.Path], *p)
+			if p.Changed {
+				break
+			}
+			old, err := before(p.Path, since)
+			if err == nil && changed != nil { // one of several copies may have been deleted
+				p.Changed = review.CopyRemoved(old, contents[p.Path], *p)
+			}
+			if err == nil && !p.Changed {
+				p.Near = review.NearChange(old, contents[p.Path], *p)
+			}
+			if p.Near == "" && (err == nil || errors.Is(err, vcs.ErrNotFound)) {
+				p.CheckFrom = "" // nothing to check, now or later
 			}
 		default: // the code wasn't kept: the file changing is all we know
 			p.Changed = changed != nil

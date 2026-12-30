@@ -246,6 +246,9 @@ type Result struct {
 	// Replies are the open findings whose replies were checked against the
 	// code; the accepted ones were dropped.
 	Replies []ReplyCheck `json:"reply_checks,omitempty"`
+	// FixChecks are the open findings whose own lines didn't change while
+	// the code near them did, checked for a fix.
+	FixChecks []FixCheck `json:"fix_checks,omitempty"`
 	// Carried are earlier findings not reported again whose code didn't
 	// change: not posted, but they count towards the scores and block an
 	// approval like any open finding.
@@ -488,6 +491,7 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 			res.Summary = "Nothing to review but deleted files, which were checked by name."
 		}
 		res.cover(in, nil)
+		e.checkFixes(ctx, res, &in)
 		e.checkReplies(ctx, res, &in)
 		e.keepOpen(res, in)
 		if res.Scores == nil {
@@ -733,6 +737,7 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 	crossCheckMissing(res, res.Repeated, changed, xf)
 	e.rankAndCap(res, in, kept)
 	res.SeverityMix = severityMix(append(append([]Finding{}, res.Findings...), res.Overflow...))
+	e.checkFixes(ctx, res, &in)
 	e.checkReplies(ctx, res, &in)
 	e.reconcile(res, in)
 	if !e.FindingsOnly {
@@ -1609,14 +1614,18 @@ func (e *Engine) anchor(res *Result, in Input, reasons map[string]string) {
 	if prev == nil || res.Scores == nil {
 		return
 	}
-	answered := map[string]int{}
+	cleared := map[string]int{} // findings a check of this review cleared
 	if res.Previous != nil {
-		answered = res.Previous.answeredBy
+		for _, m := range []map[string]int{res.Previous.answeredBy, res.Previous.fixedNearBy} {
+			for k, n := range m {
+				cleared[k] += n
+			}
+		}
 	}
 	// A review that goes on with files the last one left out has new code to
 	// score, though the commit is the same.
 	sameCommit := in.PR != nil && in.PrevScoresSHA != "" && in.PrevScoresSHA == in.PR.HeadSHA && in.IncrementalFrom != in.PR.HeadSHA
-	if sameCommit && len(answered) == 0 {
+	if sameCommit && len(cleared) == 0 {
 		sc := *prev
 		res.Scores = &sc
 		return
@@ -1630,9 +1639,9 @@ func (e *Engine) anchor(res *Result, in Input, reasons map[string]string) {
 		prevOpen = OpenFindings(fs)
 	}
 	sc, changes := anchorScores(*prev, *res.Scores, res.scoreFindings(), prevOpen, reasons, res.Previous)
-	if sameCommit { // only a finding dropped after a reply raises a score
+	if sameCommit { // only a finding a check cleared raises a score
 		for _, d := range scoreDimensions {
-			if k := d[0]; answered[k] == 0 || sc.getKey(k) < prev.getKey(k) {
+			if k := d[0]; cleared[k] == 0 || sc.getKey(k) < prev.getKey(k) {
 				sc.setKey(k, prev.getKey(k))
 			}
 		}

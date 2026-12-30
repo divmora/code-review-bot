@@ -11,7 +11,8 @@ import (
 
 // Fixed versus dismissed (issue #15). A finding open at the previous
 // review that this review doesn't report again was either fixed (the code
-// at its location changed) or not: its thread was resolved with no change
+// at its location changed, or code near it did and a model says that fixed
+// it, see checkFixes) or not: its thread was resolved with no change
 // (dismissed), or it is in code this review didn't look at again (still
 // open). Only fixed findings, and ones a reply showed to be wrong (see
 // checkReplies), stop counting towards the scores.
@@ -40,6 +41,15 @@ type PrevFinding struct {
 	// Changed is set by the caller before a review: the code at the
 	// finding changed (or the file is gone) since the previous review.
 	Changed bool `json:"-"`
+	// Near is set by the caller too: the change around the finding's lines
+	// when they are unchanged themselves (see NearChange); checkFixes says
+	// whether it fixed the finding.
+	Near string `json:"-"`
+	// CheckFrom is the commit from which that change still has to be
+	// checked: the last review couldn't. Empty: from the last review.
+	CheckFrom string `json:"check_from,omitempty"`
+	// fixedNear is set by checkFixes: the change near it fixed it.
+	fixedNear bool
 	// answered is set by checkReplies: a reply showed it was wrong.
 	answered bool
 }
@@ -60,7 +70,8 @@ type FindingRef struct {
 
 // PreviousFindings is what became of the previous review's open findings.
 type PreviousFindings struct {
-	// Fixed: not reported again, and the code at them changed.
+	// Fixed: not reported again, and the code at them changed, or a change
+	// near them fixed them (see Result.FixChecks).
 	Fixed int `json:"fixed"`
 	// Dismissed: not reported again, code unchanged, thread resolved.
 	Dismissed int `json:"dismissed"`
@@ -72,6 +83,7 @@ type PreviousFindings struct {
 	FixedList     []FindingRef `json:"fixed_findings,omitempty"`
 	DismissedList []FindingRef `json:"dismissed_findings,omitempty"`
 	fixedBy       map[string]int
+	fixedNearBy   map[string]int // of fixedBy, by a change near them
 	answeredBy    map[string]int
 	dismissedBy   map[string]int
 	carriedBy     map[string]int
@@ -249,7 +261,7 @@ func (e *Engine) reconcile(res *Result, in Input) {
 	if in.PrevFindings == nil {
 		return
 	}
-	pf := &PreviousFindings{fixedBy: map[string]int{}, answeredBy: map[string]int{}, dismissedBy: map[string]int{}, carriedBy: map[string]int{}}
+	pf := &PreviousFindings{fixedBy: map[string]int{}, fixedNearBy: map[string]int{}, answeredBy: map[string]int{}, dismissedBy: map[string]int{}, carriedBy: map[string]int{}}
 	now := res.allFindings()
 	for _, p := range in.PrevFindings {
 		k := dimensionOf(p.Category)
@@ -265,6 +277,9 @@ func (e *Engine) reconcile(res *Result, in Input) {
 			pf.Fixed++
 			if !p.Preexisting {
 				pf.fixedBy[k]++
+				if p.fixedNear {
+					pf.fixedNearBy[k]++
+				}
 			}
 			pf.FixedList = append(pf.FixedList, ref(p))
 		default:
@@ -290,7 +305,7 @@ func (e *Engine) reconcile(res *Result, in Input) {
 // that looked at no code: the next one must still know them.
 func (e *Engine) keepOpen(res *Result, in Input) {
 	e.reconcile(res, in)
-	if pf := res.Previous; pf != nil && pf.Answered > 0 && in.PrevScores != nil {
+	if pf := res.Previous; pf != nil && pf.Answered+len(pf.fixedNearBy) > 0 && in.PrevScores != nil {
 		// No model scores such a review: keep the last scores, raised to
 		// what the findings left open support.
 		sc := *in.PrevScores
@@ -317,7 +332,7 @@ func (r *Result) openState(files []diff.File) []PrevFinding {
 		}
 		if f.carried != nil {
 			c := *f.carried
-			c.Changed = false
+			c.Changed, c.Near = false, ""
 			out = append(out, c)
 			continue
 		}

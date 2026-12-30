@@ -73,7 +73,7 @@ func TestPreviousFindingsChanged(t *testing.T) {
 	c.noCompar, c.fetched = true, nil
 	c.files["jobs.go"] = "m[k] = v\n"
 	out = r.previousFindings(context.Background(), c, &vcs.PR{HeadSHA: "new"}, state)
-	if out[2].Changed || len(c.fetched) != 4 {
+	if out[2].Changed || len(c.fetched) != 6 { // and the old version of the two whose code is still there
 		t.Errorf("force-push: %+v %v", out, c.fetched)
 	}
 	c.noCompar = false
@@ -126,5 +126,39 @@ func TestStateKeySignsPostedComments(t *testing.T) {
 	}
 	if !strings.Contains(gh.summary, "<!-- codereview:sig=") || len(gh.inline) == 0 || !strings.Contains(gh.inline[0], "<!-- codereview:sig=") {
 		t.Errorf("signed summary and comments:\n%s\n%v", gh.summary, gh.inline)
+	}
+}
+
+// Code near a finding changed, its own line didn't (issue #169): the change
+// is handed to the engine, and again when the last review couldn't check it.
+func TestPreviousFindingsNearChange(t *testing.T) {
+	const old, fixed = "func f(id string) {\n\tq := `SELECT *\n\tWHERE id = ` + id\n\trun(q)\n}\n", "func f(id string) {\n\tq := `SELECT *\n\tWHERE id = ?`\n\trun(q, id)\n}\n"
+	p := review.PrevFinding{Path: "db.go", Start: 2, End: 2, Severity: review.Critical, Category: "security", Title: "SQL injection",
+		CodeHash: review.HashCode("q := `SELECT *"), CodeLines: 1}
+	r := &Runner{Logger: quiet}
+	run := func(c *prevClient, p review.PrevFinding, last string) review.PrevFinding {
+		t.Helper()
+		st, _ := json.Marshal(review.State{Findings: []review.PrevFinding{p}})
+		out := r.previousFindings(context.Background(), c, &vcs.PR{HeadSHA: "new"}, &vcs.BotState{ReviewedSHA: last, State: st})
+		if len(out) != 1 || out[0].Changed {
+			t.Fatalf("findings: %+v", out)
+		}
+		return out[0]
+	}
+	files := map[string]string{"db.go": fixed}
+	c := &prevClient{changed: []string{"db.go"}, old: map[string]string{"db.go": old}, files: files}
+	if got := run(c, p, "old"); !strings.Contains(got.Near, "WHERE id = ?") || got.CheckFrom != "old" {
+		t.Errorf("changed near it: %+v", got)
+	}
+	if got := run(&prevClient{changed: []string{"db.go"}, files: files}, p, "old"); got.Near != "" || got.CheckFrom != "" {
+		t.Errorf("not changed near it: %+v", got)
+	}
+	// Not checked last time: a later push elsewhere, and the same commit.
+	p.CheckFrom = "old"
+	c.changed = []string{"other.go"}
+	for _, last := range []string{"mid", "new"} {
+		if got := run(c, p, last); got.Near == "" || got.CheckFrom != "old" {
+			t.Errorf("left from an earlier review, last %s: %+v", last, got)
+		}
 	}
 }
