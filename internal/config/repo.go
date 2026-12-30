@@ -60,9 +60,11 @@ type RepoConfig struct {
 	HighLevelSummaryPlaceholder  string `yaml:"high_level_summary_placeholder"`
 	HighLevelSummaryInstructions string `yaml:"high_level_summary_instructions"`
 	// AutoTitlePlaceholder in the PR title makes the bot replace the title with
-	// a generated one. Default "@codereview". The title is never changed otherwise.
+	// a generated one, in every title mode. Default "@codereview".
 	AutoTitlePlaceholder  string `yaml:"auto_title_placeholder"`
 	AutoTitleInstructions string `yaml:"auto_title_instructions"`
+	// Title says when to suggest or set a generated title (issue #166).
+	Title Title `yaml:"title"`
 	// Model picks one of the operator's named model profiles (only when
 	// the operator sets allow_repo_model).
 	Model string `yaml:"model"`
@@ -229,6 +231,12 @@ func (r *RepoConfig) fillDefaults() {
 	if r.AutoTitlePlaceholder == "" {
 		r.AutoTitlePlaceholder = "@codereview"
 	}
+	if r.Title.Mode == "" {
+		r.Title.Mode = TitleSuggest
+	}
+	if r.Title.TicketPattern == "" {
+		r.Title.TicketPattern = DefaultTicketPattern
+	}
 	a := &r.AutoReview
 	if a.Enabled == nil {
 		a.Enabled = boolPtr(true)
@@ -281,6 +289,10 @@ func ParseRepoConfig(data []byte, defaults RepoConfig) (RepoConfig, error) {
 		return defaults, fmt.Errorf("parse repo config: %w", err)
 	}
 	out.Labels.merge(rc.Labels)
+	if err := rc.Title.validate(); err != nil {
+		return defaults, fmt.Errorf("parse repo config: %w", err)
+	}
+	out.Title.merge(rc.Title)
 	if rc.Diagram != "" {
 		switch d := strings.ToLower(strings.TrimSpace(rc.Diagram)); d {
 		case "off", "auto", "always":
@@ -370,9 +382,13 @@ func hasKey(data []byte, key string) bool {
 }
 
 // IncludePath applies PathFilters to a file path.
-func (r *RepoConfig) IncludePath(p string) bool {
+func (r *RepoConfig) IncludePath(p string) bool { return included(r.PathFilters, p) }
+
+// included applies globs to a name: "!pattern" excludes it, and when there
+// is any other pattern, one must match.
+func included(patterns []string, p string) bool {
 	hasInclude, included := false, false
-	for _, f := range r.PathFilters {
+	for _, f := range patterns {
 		if strings.HasPrefix(f, "!") {
 			if Match(f[1:], p) {
 				return false
@@ -504,6 +520,10 @@ type Overrides struct {
 	// Labels are the label suggestion settings; set fields win over the
 	// repository's.
 	Labels *Labels `json:"labels,omitempty"`
+	// Title are the title settings; set fields win over the repository's,
+	// as AutoTitleInstructions does (it replaces them).
+	Title                 *Title `json:"title,omitempty"`
+	AutoTitleInstructions string `json:"auto_title_instructions,omitempty"`
 	// Learnings are added to the repository's own (e.g. from the console).
 	Learnings []Learning `json:"learnings,omitempty"`
 }
@@ -561,6 +581,14 @@ func (o *Overrides) Validate(profiles map[string]bool) error {
 			return err
 		}
 	}
+	if o.Title != nil {
+		if err := o.Title.validate(); err != nil {
+			return err
+		}
+	}
+	if len(o.AutoTitleInstructions) > 4000 {
+		return fmt.Errorf("auto_title_instructions are limited to 4000 characters")
+	}
 	if len(o.Learnings) > MaxLearnings {
 		return fmt.Errorf("at most %d learnings", MaxLearnings)
 	}
@@ -600,6 +628,12 @@ func (o *Overrides) Apply(rc *RepoConfig) {
 	}
 	if o.Labels != nil {
 		rc.Labels.merge(*o.Labels)
+	}
+	if o.Title != nil {
+		rc.Title.merge(*o.Title)
+	}
+	if s := strings.TrimSpace(o.AutoTitleInstructions); s != "" {
+		rc.AutoTitleInstructions = s
 	}
 	if s := strings.TrimSpace(o.Instructions); s != "" {
 		rc.Instructions = strings.TrimSpace(rc.Instructions + "\n\n" + s)

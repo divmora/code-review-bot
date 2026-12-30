@@ -77,6 +77,9 @@ type State struct {
 	Diagram *Diagram `json:"diagram,omitempty"`
 	// Labels are the labels picked and the ones the bot set itself.
 	Labels *LabelState `json:"labels,omitempty"`
+	// TitleSet is the title the bot last set; it sets none in apply mode
+	// after that.
+	TitleSet string `json:"title_set,omitempty"`
 	// Deletions are the deletion-only files reviewed in full. Only these
 	// count as reviewed in the next incremental review: a deletion that was
 	// skipped (or predates issue #104) must not pass as unchanged.
@@ -204,15 +207,6 @@ func StripDescriptionBlock(body string) string {
 	return strings.TrimSpace(body[:i] + body[i+j+len(DescriptionEnd):])
 }
 
-// ApplyTitle returns the generated title when the current title contains the
-// placeholder (case-insensitive); the title is never changed otherwise.
-func ApplyTitle(current, suggested, placeholder string) (string, bool) {
-	if placeholder == "" || suggested == "" || !strings.Contains(strings.ToLower(current), strings.ToLower(placeholder)) {
-		return current, false
-	}
-	return suggested, suggested != current
-}
-
 var effortLabel = map[int]string{1: "Trivial", 2: "Simple", 3: "Moderate", 4: "Complex", 5: "Very complex"}
 var effortMinutes = map[int]string{1: "~5", 2: "~10", 3: "~20", 4: "~45", 5: "~90"}
 
@@ -282,17 +276,13 @@ func summaryMarkdown(res *Result, opts SummaryOptions, rows int, keepSummaries b
 	}
 	b.WriteString(DiagramSection(res.Diagram))
 	b.WriteString(labelsLine(res.Labels))
-	if res.DescriptionCheck != "" || (!res.TitleAccurate && res.SuggestedTitle != "") {
+	if title := res.titleLine(opts.TitlePlaceholder); res.DescriptionCheck != "" || title != "" {
 		b.WriteString("## 📝 Description check\n\n")
 		if res.DescriptionCheck != "" {
 			b.WriteString(escapeInline(res.DescriptionCheck) + "\n\n")
 		}
-		if !res.TitleAccurate && res.SuggestedTitle != "" {
-			fmt.Fprintf(&b, "Suggested title: `%s`", strings.ReplaceAll(res.SuggestedTitle, "`", "'"))
-			if opts.TitlePlaceholder != "" {
-				fmt.Fprintf(&b, " (put `%s` in the title to apply it)", opts.TitlePlaceholder)
-			}
-			b.WriteString("\n\n")
+		if title != "" {
+			b.WriteString(title + "\n\n")
 		}
 	}
 	if res.Scores != nil {
@@ -454,7 +444,7 @@ func summaryMarkdown(res *Result, opts SummaryOptions, rows int, keepSummaries b
 	if res.HeadSHA != "" {
 		b.WriteString(vcs.ReviewedSHATag(res.HeadSHA) + "\n")
 	}
-	state := State{FileSummaries: res.FileSummaries, Findings: res.open, Diagram: res.Diagram, Labels: res.LabelState, Deletions: res.deletions, DeletionParts: res.parts, Pending: res.pending}
+	state := State{FileSummaries: res.FileSummaries, Findings: res.open, Diagram: res.Diagram, Labels: res.LabelState, TitleSet: res.TitleSet, Deletions: res.deletions, DeletionParts: res.parts, Pending: res.pending}
 	if !keepSummaries {
 		state.FileSummaries = nil
 	} else if len(res.undone) > 0 {
@@ -638,7 +628,7 @@ func Text(res *Result, color bool) string {
 	if res.DescriptionCheck != "" {
 		b.WriteString(paint("33", "description check: ") + res.DescriptionCheck + "\n")
 	}
-	if !res.TitleAccurate && res.SuggestedTitle != "" {
+	if res.suggestsTitle() && res.TitleChange == nil {
 		b.WriteString(paint("33", "suggested title: ") + res.SuggestedTitle + "\n")
 	}
 	if v := res.Verification; v != nil && v.Ran {

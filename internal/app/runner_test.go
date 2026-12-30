@@ -85,6 +85,10 @@ type fakeGitHub struct {
 	files         string // the PR's files; "" is app.go and go.sum
 	appContent    string // app.go at the head; "" is the default
 	repoConfig    string // added to .codereview.yaml
+	title         string // "" is "feat: handler"
+	branch        string // the source branch; "" is feat
+	retitleAt     int    // from this read of the PR on, its title is newTitle
+	newTitle      string
 }
 
 // configRef is where the repository's settings must be read: main's head,
@@ -120,7 +124,17 @@ func (g *fakeGitHub) handler(t *testing.T) http.Handler {
 			if g.endAt > 0 && g.prReads >= g.endAt {
 				state, merged = "closed", g.endMerged
 			}
-			_, _ = fmt.Fprintf(w, `{"title":"feat: handler","body":"adds A","draft":false,"state":%q,"merged":%v,"html_url":"https://github.com/o/r/pull/7","user":{"login":"dev"},"head":{"ref":"feat","sha":%q},"base":{"ref":"main","sha":"base1"}}`, state, merged, head)
+			if g.retitleAt > 0 && g.prReads >= g.retitleAt {
+				g.title = g.newTitle
+			}
+			title, branch := "feat: handler", "feat"
+			if g.title != "" {
+				title = g.title
+			}
+			if g.branch != "" {
+				branch = g.branch
+			}
+			_, _ = fmt.Fprintf(w, `{"title":%q,"body":"adds A","draft":false,"state":%q,"merged":%v,"html_url":"https://github.com/o/r/pull/7","user":{"login":"dev"},"head":{"ref":%q,"sha":%q},"base":{"ref":"main","sha":"base1"}}`, title, state, merged, branch, head)
 		case r.Method == "GET" && p == "/repos/o/r/pulls/7/reviews":
 			_, _ = io.WriteString(w, `[]`)
 		case r.Method == "POST" && p == "/repos/o/r/pulls/7/reviews" && body["event"] == "APPROVE":
@@ -226,6 +240,9 @@ func (g *fakeGitHub) handler(t *testing.T) http.Handler {
 			_, _ = io.WriteString(w, `{}`)
 		case r.Method == "PATCH" && p == "/repos/o/r/pulls/7":
 			g.prPatches = append(g.prPatches, body)
+			if t, ok := body["title"].(string); ok {
+				g.title = t
+			}
 			_, _ = io.WriteString(w, `{}`)
 		default:
 			t.Errorf("unexpected request %s %s", r.Method, r.URL)
@@ -580,8 +597,8 @@ func TestNoDescriptionBlockWhenNothingReviewed(t *testing.T) {
 	r := newRunner(t, "http://127.0.0.1:1")
 	client := vcs.NewGitHub(srv.URL, vcs.StaticToken("t"))
 	ref := vcs.Ref{Platform: vcs.GitHub, Host: "github.com", Repo: "o/r", Number: 7}
-	r.updatePR(context.Background(), client, ref, &review.Result{Summary: "too many files", Skipped: []review.SkippedFile{{Path: "a.go", Reason: review.SkipOverLimit}}}, "codereview", "@codereview summary", "@codereview", true)
-	r.updatePR(context.Background(), client, ref, &review.Result{Summary: "nothing new"}, "codereview", "@codereview summary", "@codereview", true)
+	r.updatePR(context.Background(), client, ref, &review.Result{Summary: "too many files", Skipped: []review.SkippedFile{{Path: "a.go", Reason: review.SkipOverLimit}}}, "codereview", "@codereview summary", true)
+	r.updatePR(context.Background(), client, ref, &review.Result{Summary: "nothing new"}, "codereview", "@codereview summary", true)
 	if len(gh.prPatches) != 0 {
 		t.Errorf("the description must not change when nothing was reviewed: %v", gh.prPatches)
 	}

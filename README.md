@@ -168,7 +168,7 @@ The CLI is designed to be driven by schedulers such as Divmora Code Review Conso
 | Engine config | `--config codereview.yaml`, or the YAML itself in `CODEREVIEW_CONFIG_YAML` (model profiles, limits; reference keys with `api_key_env`). Lookup order: `--config`, `$CODEREVIEW_CONFIG` (a path), `$CODEREVIEW_CONFIG_YAML`, then `./codereview.yaml`; a file in the working directory never replaces the env var. See [Configuration files and precedence](#configuration-files-and-precedence) |
 | Checking input | `codereview config validate [--format json] [--labels-from URL]`: rejects unknown keys, unknown providers, unresolvable models and invalid `CODEREVIEW_OVERRIDES`, without calling a model. `warnings` lists settings that are valid but can't work as written. Exit `1` when invalid |
 | Secrets | environment only: provider keys, `GITHUB_TOKEN`, `GITLAB_TOKEN` |
-| Per-repo admin settings | `CODEREVIEW_OVERRIDES` JSON: `profile`, `max_comments`, `min_severity`, `model`, `auto_review`, `drafts`, `instructions`, `diagram`, `labels`, `learnings`. They win over the repository's `.codereview.yaml`; CLI flags win over them |
+| Per-repo admin settings | `CODEREVIEW_OVERRIDES` JSON: `profile`, `max_comments`, `min_severity`, `model`, `auto_review`, `drafts`, `instructions`, `diagram`, `labels`, `title`, `auto_title_instructions`, `learnings`. They win over the repository's `.codereview.yaml`; CLI flags win over them |
 | Output | `--format json`: the full result (findings, summary, usage, `model` and the review `profile`; each finding has its `body`, `suggestion`, the verifier's `verdict` and `verdict_reason`, and with `--post` the `url` of its inline comment), `config_source` (the `branch` and `sha` that `.codereview.yaml` was read from, with `fallback` saying why when that is the PR's base commit), plus `posted`, `rejected` and `pr_url`, and with `--approve` also `approval` and `approval_reason`; `"merged_during_review": true` (or `closed_during_review`) when the PR was merged or closed while it was reviewed (see [Merges during a review](#pushes-during-a-review)); `"stale": true` and `current_head_sha` when a newer commit was pushed during the review (see [Pushes during a review](#pushes-during-a-review)); `{"skipped": true, "skip_reason": ...}` when skipped |
 | Logs | stderr |
 | Exit code | `0` success, `1` error, `3` a finding met `--fail-on` (or the config's `fail_on`) |
@@ -383,12 +383,34 @@ The bot uses the same conventions and `.codereview.yaml` keys as CodeRabbit, and
 | `high_level_summary` | `true` | Appends a "Summary by codereview" block (release-notes style highlights) to the PR description and replaces it on later runs. |
 | `high_level_summary_placeholder` | `@codereview summary` | Put it in the description to choose where the block goes; it works even when `high_level_summary` is false. |
 | `high_level_summary_instructions` | | How to write the summary. |
-| `auto_title_placeholder` | `@codereview` | Put it in the PR title to have it replaced with a generated Conventional Commits title. Titles are never changed otherwise. |
+| `auto_title_placeholder` | `@codereview` | Put it in the PR title to have it replaced with a generated Conventional Commits title, in every `title.mode` and on every branch. |
 | `auto_title_instructions` | | How to write the title. |
+| `title.mode` | `suggest` | `suggest` shows a better title when the current one is inaccurate, `apply` also [replaces titles that say nothing](#automatic-titles), `off` does neither. |
+| `title.base_branches` | all | Suggest and apply only on PRs into matching branches (globs); `!staging` excludes one. |
+| `title.ticket_pattern` | `[A-Z][A-Z0-9]+-\d+` | Regular expression for the ticket keys a new title keeps; `none` keeps none. Add `(?i)` for lower-case keys. |
+| `title.ticket_from_branch` | `false` | Take the key from the source branch when the title has none. |
 
 The bot's name in these placeholders and in the summary's command hints is `bot_name` from `codereview.yaml`. When it is not set, the bot uses the user its token belongs to (for example `@gitlab-bot`), so the code host autocompletes and notifies the real account. It falls back to `@codereview` when the token has no user (GitHub App installation tokens, Bitbucket repository access tokens): set `bot_name` there, for a GitHub App to its slug. Placeholders follow the name, e.g. `@gitlab-bot summary`.
 
 When the title or description doesn't match the code, the summary comment shows a **📝 Description check** with what's wrong or missing, plus a suggested title. The PR is read again just before editing, so edits made during the review are kept.
+
+### Automatic titles
+
+A generated title, suggested or set, always keeps the current title's ticket keys and its draft marker (`Draft:`, `[Draft]`, `WIP:`). The code does this, not the model, so replacing the title of a GitLab draft doesn't mark it as ready. Keys at the start stay there as written (`ABC-123: …`); others go to the end (`… (ABC-123)`). Names of standards such as `SHA-256` are not taken for keys with the default pattern.
+
+```yaml
+title:
+  mode: apply
+  base_branches: ["!staging"]   # a PR into staging carries other people's changes too
+  ticket_from_branch: true
+```
+
+With `--post`, `apply` replaces a title only when it says nothing about the change:
+
+- only empty words, numbers and ticket keys (`changes`, `Fix bug #12`, `ABC-123`);
+- the source branch's name (`fix_login`). Written as words (`Fix login`) it can be a fine title, so then the model must also find it inaccurate. It also stays when the branch may hold a key that the pattern doesn't match.
+
+Any other title stays, also an inaccurate one: the summary then has the suggestion. The bot sets a title in this way **at most once per PR**, so it never overwrites what a person writes after that, and it leaves a title that was changed during the review. It also skips a title that would add or remove one of `auto_review.ignore_title_keywords`. The summary says what the title was, and the JSON result has it in `title_change` (`from`, `to`, `placeholder`).
 
 ## Repository guidelines (`AGENTS.md`)
 

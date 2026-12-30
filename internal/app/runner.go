@@ -209,11 +209,30 @@ func placeholders(rc config.RepoConfig, bot string) (summary, title string) {
 	return summary, title
 }
 
-// updatePR writes the summary block into the PR description and replaces a
-// title that contains the title placeholder, like CodeRabbit. The PR is read
-// again first so edits made during the review are not lost. Failures are
-// logged: the review itself is already posted.
-func (r *Runner) updatePR(ctx context.Context, c vcs.Client, ref vcs.Ref, res *review.Result, bot, summaryPH, titlePH string, autoAppend bool) {
+// applyTitle replaces the PR's title where the author's placeholder or
+// title.mode apply says so (review.NewTitle), like labels before the summary,
+// which records it. fresh is the PR read after the review; nil when that
+// failed. A failure to set it is a warning.
+func (r *Runner) applyTitle(ctx context.Context, c vcs.Client, pr, fresh *vcs.PR, res *review.Result, rc config.RepoConfig, titlePH string) {
+	if fresh == nil {
+		return
+	}
+	ch := review.NewTitle(res, pr, fresh, rc, titlePH, res.TitleSet)
+	if ch == nil {
+		return
+	}
+	if err := c.UpdatePR(ctx, fresh, &ch.To, nil); err != nil {
+		res.Errors = append(res.Errors, "title: could not change it on the pull request: "+err.Error())
+		return
+	}
+	r.Logger.Info("changed the pull request's title", "from", ch.From, "to", ch.To, "placeholder", ch.Placeholder)
+	res.TitleChange, res.TitleSet = ch, ch.To
+}
+
+// updatePR writes the summary block into the PR description, like
+// CodeRabbit. The PR is read again first so edits made during the review are
+// not lost. Failures are logged: the review itself is already posted.
+func (r *Runner) updatePR(ctx context.Context, c vcs.Client, ref vcs.Ref, res *review.Result, bot, summaryPH string, autoAppend bool) {
 	if len(res.Reviewed) == 0 {
 		// Nothing was reviewed: the summary comment explains why, and a
 		// description block saying so helps nobody.
@@ -224,18 +243,12 @@ func (r *Runner) updatePR(ctx context.Context, c vcs.Client, ref vcs.Ref, res *r
 		r.Logger.Warn("could not re-read the PR to update its description", "error", err)
 		return
 	}
-	var title, desc *string
-	if d, changed := review.ApplyDescription(fresh.Body, review.DescriptionBlock(res, bot), summaryPH, autoAppend); changed {
-		desc = &d
-	}
-	if t, changed := review.ApplyTitle(fresh.Title, res.SuggestedTitle, titlePH); changed {
-		title = &t
-	}
-	if title == nil && desc == nil {
+	desc, changed := review.ApplyDescription(fresh.Body, review.DescriptionBlock(res, bot), summaryPH, autoAppend)
+	if !changed {
 		return
 	}
-	if err := c.UpdatePR(ctx, fresh, title, desc); err != nil {
-		r.Logger.Warn("could not update the PR title/description", "error", err)
+	if err := c.UpdatePR(ctx, fresh, nil, &desc); err != nil {
+		r.Logger.Warn("could not update the PR description", "error", err)
 	}
 }
 
@@ -515,11 +528,15 @@ func (r *Runner) Review(ctx context.Context, c vcs.Client, ref vcs.Ref, opts Opt
 		res.ConfigChanges = review.ConfigChanges(changed, r.Cfg.Review.RepoConfigFile, names)
 	}
 	out.Result = res
+	if hasPrev {
+		res.TitleSet = prev.TitleSet
+	}
+	var fresh *vcs.PR
 	if opts.Post {
 		// The review took a while; a push may have landed meanwhile.
 		// Comments, labels and an approval for an outdated commit would
 		// land on the new head (or next to a review of it), so write none.
-		fresh := r.reread(ctx, c, ref, pr)
+		fresh = r.reread(ctx, c, ref, pr)
 		r.noteEnded(out, pr, fresh)
 		if head, moved := headMoved(pr, fresh); moved {
 			out.Stale, out.CurrentHead = true, head
@@ -539,6 +556,15 @@ func (r *Runner) Review(ctx context.Context, c vcs.Client, ref vcs.Ref, opts Opt
 		r.applyLabels(ctx, c, pr, res, in.Labels, opts.Post)
 	}
 
+	var bot, summaryPH, titlePH string
+	if opts.Post {
+		bot = r.botName(ctx, c, ref.Host)
+		summaryPH, titlePH = placeholders(rc, bot)
+		r.applyTitle(ctx, c, pr, fresh, res, rc, titlePH)
+	}
+	if rc.Title.ModeFor(pr.BaseBranch) == config.TitleOff && res.TitleChange == nil {
+		res.SuggestedTitle = ""
+	}
 	if !opts.Post {
 		return out, nil
 	}
@@ -567,14 +593,12 @@ func (r *Runner) Review(ctx context.Context, c vcs.Client, ref vcs.Ref, opts Opt
 		}
 		out.Posted = len(comments) - len(rejected)
 	}
-	bot := r.botName(ctx, c, ref.Host)
-	summaryPH, titlePH := placeholders(rc, bot)
 	body := review.SummaryMarkdown(res, review.SummaryOptions{BotName: bot, Rejected: out.Rejected, Posted: out.Posted, Commands: r.Cfg.Review.Commands, TitlePlaceholder: titlePH, MaxBytes: maxComment[c.Platform()],
 		Ended: endedNote(out.EndedDuringReview, opts.Approval != nil), NotApproved: notApproved(opts.Approval, res, out.EndedDuringReview != "" || ended(pr))})
 	if err := c.UpsertSummary(ctx, pr, state, body); err != nil {
 		return out, fmt.Errorf("post summary: %w", err)
 	}
-	r.updatePR(ctx, c, ref, res, bot, summaryPH, titlePH, rc.HighLevelSummary == nil || *rc.HighLevelSummary)
+	r.updatePR(ctx, c, ref, res, bot, summaryPH, rc.HighLevelSummary == nil || *rc.HighLevelSummary)
 	if !statusDone {
 		r.setStatus(ctx, c, pr, vcs.StatusSuccess, statusLine(res, out.Posted))
 		statusDone = true
