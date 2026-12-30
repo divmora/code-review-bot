@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.28.1](https://github.com/divmora/code-review-bot/compare/v0.28.0...v0.28.1) (2026-12-30)
+
+
+### Bug Fixes
+
+* **review:** count a fix near the reported lines as fixed ([#170](https://github.com/divmora/code-review-bot/issues/170)) ([993abfa](https://github.com/divmora/code-review-bot/commit/993abfab0dd0cef7a1f006e5ec33079b0c7aedbc)), refs [#169](https://github.com/divmora/code-review-bot/issues/169)
+
 ## [0.28.0](https://github.com/divmora/code-review-bot/compare/v0.27.4...v0.28.0) (2026-12-30)
 
 
