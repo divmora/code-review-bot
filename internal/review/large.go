@@ -389,6 +389,7 @@ func (r *Result) keepReviewed(in Input, f *diff.File) {
 		r.deletions = append(r.deletions, f.Path)
 	}
 	r.Unchanged = append(r.Unchanged, f.Path)
+	r.earlier = append(r.earlier, f)
 	if s, ok := in.PrevFileSummaries[f.Path]; ok {
 		r.FileSummaries[f.Path] = s
 	}

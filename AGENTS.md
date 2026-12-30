@@ -69,6 +69,8 @@ databases belong in the console. Don't add a long-running server here.
   when in doubt it blocks.
 - **An unreviewed file never passes as unchanged**: the summary's state keeps which files were read at which
   commit (`State.Covered`); an incremental review takes any other file, whether or not the push touched it.
+- **Files read by an earlier review stay part of the change** (`Result.wholeChange`, issue #163): an incremental
+  review lists them in `<changed_files>`, marked, and searches their added lines for what a finding calls missing.
 - **A cut file list never passes as the whole change** (`vcs.ListFiles`, issue #155): code hosts list only a
   part of a very large PR. GitLab's missing files are found by comparing folders (`gitlab_tree.go`); while any
   are missing, `Result.FilesIncomplete` blocks approval whatever `path_filters` say. `ChangedPaths` fails
