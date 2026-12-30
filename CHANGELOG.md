@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.28.0](https://github.com/divmora/code-review-bot/compare/v0.27.4...v0.28.0) (2026-12-30)
+
+
+### Features
+
+* **review:** set useless PR titles and keep ticket keys ([#167](https://github.com/divmora/code-review-bot/issues/167)) ([165dafa](https://github.com/divmora/code-review-bot/commit/165dafa7975aa9088183b48a569eac27ca020932)), refs [#166](https://github.com/divmora/code-review-bot/issues/166)
+
 ## [0.27.4](https://github.com/divmora/code-review-bot/compare/v0.27.3...v0.27.4) (2026-12-30)
 
 
