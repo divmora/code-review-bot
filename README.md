@@ -434,7 +434,7 @@ learnings:
     path: "api/app/Http/Controllers/Legacy/**"
 ```
 
-or pass them in `CODEREVIEW_OVERRIDES` (`"learnings": [{"text": "...", "path": "..."}]`, at most 100, 600 characters each), which is how Divmora Code Review Console shares learnings across a group's repositories. `codereview learn` turns a human reply to a review comment into a learning: it reads `{"repo","path","finding","reply","author","existing"}` as JSON on stdin and prints `{"learning": true|false, "text", "path", "reason"}`.
+or pass them in `CODEREVIEW_OVERRIDES` (`"learnings": [{"text": "...", "path": "..."}]`, at most 100, 600 characters each), which is how Divmora Code Review Console shares learnings across a group's repositories. `codereview learn` turns a human reply to a review comment into a learning: it reads `{"repo","path","finding","reply","author","existing"}` as JSON on stdin and prints `{"learning": true|false, "text", "path", "this_change", "reason"}`. `this_change` is true for a rule that only holds for this pull request ("that code comes from another ticket"), so the caller can drop it once that is merged.
 
 ## Context for large files
 

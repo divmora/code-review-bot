@@ -719,7 +719,7 @@ func cmdLearn(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	b, _ := json.Marshal(map[string]any{"learning": out.Learning, "text": out.Text, "path": out.Path, "reason": out.Reason,
+	b, _ := json.Marshal(map[string]any{"learning": out.Learning, "text": out.Text, "path": out.Path, "this_change": out.ThisChange, "reason": out.Reason,
 		"model": out.Model, "usage": usage})
 	return writeReport("", string(b)+"\n")
 }
