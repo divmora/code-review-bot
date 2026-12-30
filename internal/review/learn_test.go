@@ -32,6 +32,17 @@ func TestLearn(t *testing.T) {
 	if !strings.Contains(msg, "<reply author=\"dev\">") || !strings.Contains(msg, "Legacy controllers are frozen.") || f.req.Schema != learnSchema {
 		t.Errorf("prompt should carry the reply and existing learnings: %s", msg)
 	}
+	if out.ThisChange {
+		t.Error("a rule about the codebase is not limited to its pull request")
+	}
+	f.out = `{"learning":true,"text":"The retry helper comes from another ticket.","this_change":true,"reason":"out of scope here"}`
+	if out, _, _ := Learn(context.Background(), f, LearnInput{Reply: "that's from another ticket"}); !out.Learning || !out.ThisChange {
+		t.Errorf("a rule for this pull request only: %+v", out)
+	}
+	f.out = `{"learning":false,"this_change":true,"reason":"x"}`
+	if out, _, _ := Learn(context.Background(), f, LearnInput{Reply: "ok"}); out.ThisChange {
+		t.Error("this_change means nothing without a learning")
+	}
 	f.out = `{"learning":true,"text":"","reason":"x"}`
 	if out, _, _ := Learn(context.Background(), f, LearnInput{Reply: "thanks"}); out.Learning {
 		t.Error("a learning without text is not a learning")
