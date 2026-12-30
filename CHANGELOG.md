@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.27.4](https://github.com/divmora/code-review-bot/compare/v0.27.3...v0.27.4) (2026-12-30)
+
+
+### Bug Fixes
+
+* **review:** count files reviewed earlier as part of the change ([#164](https://github.com/divmora/code-review-bot/issues/164)) ([decd8fc](https://github.com/divmora/code-review-bot/commit/decd8fc80ed5aa51e4dd1cb41f52d6b33eae9504)), refs [#163](https://github.com/divmora/code-review-bot/issues/163)
+
 ## [0.27.3](https://github.com/divmora/code-review-bot/compare/v0.27.2...v0.27.3) (2026-12-29)
 
 
