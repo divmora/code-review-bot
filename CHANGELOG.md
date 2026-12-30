@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.29.0](https://github.com/divmora/code-review-bot/compare/v0.28.1...v0.29.0) (2026-12-30)
+
+
+### Features
+
+* **learn:** say when a rule is only for its own pull request ([#172](https://github.com/divmora/code-review-bot/issues/172)) ([8defafb](https://github.com/divmora/code-review-bot/commit/8defafba39512e2c502af1b903be55e8a49fbb46))
+
 ## [0.28.1](https://github.com/divmora/code-review-bot/compare/v0.28.0...v0.28.1) (2026-12-30)
 
 
