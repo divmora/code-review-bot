@@ -3,6 +3,7 @@ package review
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -26,7 +27,7 @@ import (
 //     changed files.
 
 // missingRe matches findings that claim something is absent elsewhere.
-var missingRe = regexp.MustCompile(`(?i)\b(?:missing|never (?:set|defined|declared|registered|added|created|imported|exported|wired|mapped|configured)|not (?:be |been |yet )?(?:registered|defined|declared|added|created|implemented|imported|exported|wired|mapped|configured|exposed|routed|present|found|set|included)|(?:does|do|did)(?: not|n't|n’t) exist|no (?:such |matching |corresponding )?(?:route|handler|endpoint|migration|definition|mapping|column|table|method|function|controller|action|key|entry)|undefined|unregistered|unknown (?:route|method|function|column|key|table)|(?:will|would|to) 404|404s?)\b`)
+var missingRe = regexp.MustCompile(`(?i)\b(?:missing|never (?:set|defined|declared|registered|added|created|imported|exported|wired|mapped|configured)|not (?:be |been |yet )?(?:registered|defined|declared|added|created|implemented|imported|exported|wired|mapped|configured|exposed|routed|present|found|set|included)|not (?:among|part of|in) (?:the |this )?(?:changed |other )?(?:files|changes?|diff|pull request|merge request)|(?:does|do|did)(?: not|n't|n’t) exist|no (?:such |matching |corresponding )?(?:route|handler|endpoint|migration|definition|mapping|column|table|method|function|controller|action|key|entry)|undefined|unregistered|unknown (?:route|method|function|column|key|table)|(?:will|would|to) 404|404s?)\b`)
 
 // claimsMissing reports whether a finding says something is not there.
 func claimsMissing(f Finding) bool {
@@ -209,8 +210,9 @@ func hunkWindow(h diff.Hunk, i, n int) string {
 // evidenceNote opens <pr_evidence> in the verification prompt.
 const evidenceNote = `<note>
 Added lines from OTHER files changed in this same pull request that name an identifier, path or URI a candidate
-finding mentions. They were reviewed in another batch. A finding that says something is missing, not registered, not
-defined, not added or never set is a false positive when one of these lines adds it. Never anchor a finding here.
+finding mentions. They were reviewed in another batch or in an earlier review. A finding that says something is missing,
+not registered, not defined, not added or never set, or asks whether it was committed, is a false positive when one of
+these lines adds it. Never anchor a finding here.
 </note>
 `
 
@@ -256,10 +258,55 @@ func evidenceBlock(fs []Finding, files []*diff.File, maxChars int) string {
 	return head + b.String() + tail
 }
 
-// manifestBlock lists every changed file under review with its status,
-// size and (for the verifier) the reviewer's one-line summary, within
-// maxChars.
-func manifestBlock(files []*diff.File, summaries map[string]string, note string, maxChars int) string {
+// wholeChange is files plus the others this pull request changes that the
+// review doesn't read: those an earlier review read (issue #163), then those
+// over max_files.
+func (r *Result) wholeChange(files []*diff.File) []*diff.File {
+	out := slices.Clone(files)
+	seen := map[string]bool{}
+	for _, f := range files {
+		seen[f.Path] = true
+	}
+	for _, f := range slices.Concat(r.earlier, r.left) {
+		if !seen[f.Path] {
+			seen[f.Path] = true
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// reviewedEarlier marks the files of an earlier review in the changed-files
+// list.
+const reviewedEarlier = "reviewed earlier, unchanged"
+
+// manifest is the changed-files list of a review of files: it has the files
+// of earlier reviews and those over max_files too.
+func (r *Result) manifest(files []*diff.File, note string, maxChars int) string {
+	marks := map[string]string{}
+	for _, f := range r.earlier {
+		marks[f.Path] = reviewedEarlier
+	}
+	for _, f := range files {
+		delete(marks, f.Path)
+	}
+	return manifestBlock(r.wholeChange(files), r.FileSummaries, marks, note+earlierNote(len(marks))+overLimitNote(len(r.left)), maxChars)
+}
+
+// earlierNote travels with the changed-files list of a review that leaves
+// out what earlier reviews read.
+func earlierNote(n int) string {
+	if n == 0 {
+		return ""
+	}
+	return fmt.Sprintf("\n%s of them, marked %q, had their review before and haven't changed since. They are committed and part of this\n"+
+		"pull request like the others, so what they add is there: never report it as missing or ask whether it was committed.", plural(n, "file", "files"), reviewedEarlier)
+}
+
+// manifestBlock lists changed files with their status, size, mark and
+// one-line summary (when there is one), within maxChars. The summaries of
+// marked files go first when there is no room for all.
+func manifestBlock(files []*diff.File, summaries, marks map[string]string, note string, maxChars int) string {
 	if len(files) == 0 {
 		return ""
 	}
@@ -267,12 +314,23 @@ func manifestBlock(files []*diff.File, summaries map[string]string, note string,
 	tail := "</changed_files>\n"
 	var b strings.Builder
 	used := len(head) + len(tail)
-	for i, f := range files {
-		line := fmt.Sprintf("- %s (%s, +%d/-%d)", f.Path, f.Status, f.AddedCount(), f.DeletedCount())
-		if s := strings.TrimSpace(summaries[f.Path]); s != "" {
+	entry := func(f *diff.File, summary bool) string {
+		line := fmt.Sprintf("- %s (%s, +%d/-%d", f.Path, f.Status, f.AddedCount(), f.DeletedCount())
+		if m := marks[f.Path]; m != "" {
+			line += ", " + m
+		}
+		line += ")"
+		if s := strings.TrimSpace(summaries[f.Path]); s != "" && summary {
 			line += ": " + strings.ReplaceAll(s, "\n", " ")
 		}
-		line += "\n"
+		return line + "\n"
+	}
+	total := used
+	for _, f := range files {
+		total += len(entry(f, true))
+	}
+	for i, f := range files {
+		line := entry(f, total <= maxChars || marks[f.Path] == "")
 		if used+len(line) > maxChars {
 			fmt.Fprintf(&b, "- ... and %d more\n", len(files)-i)
 			break

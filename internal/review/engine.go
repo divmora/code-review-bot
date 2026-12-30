@@ -251,8 +251,8 @@ type Result struct {
 	deletions []string
 	// parts is State.DeletionParts for the next review.
 	parts map[string]ReadPart
-	// left are the files over max_files.
-	left []*diff.File
+	// left are the files over max_files, and earlier the ones in Unchanged.
+	left, earlier []*diff.File
 	// covered and pending are State.Covered and State.Pending.
 	covered map[string]string
 	pending int
@@ -523,11 +523,12 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 
 	system := buildSystem(in.Repo, in.Guidelines)
 	prHeader := changeContext(in, res)
-	if len(batches) > 1 || len(res.left) > 0 {
+	if len(batches) > 1 || len(res.left)+len(res.earlier) > 0 {
 		// Each batch sees only some files: list them all, so a batch does
-		// not report as missing what another file adds (issue #79). The
+		// not report as missing what another file adds (issue #79), or one
+		// that an earlier review read (issue #163). The
 		// list is the same in every batch, which keeps prompt caching.
-		prHeader += manifestBlock(everything, nil, batchManifestNote+overLimitNote(len(res.left)), max(4000, e.Limits.BatchTokens*4/10))
+		prHeader += res.manifest(files, batchManifestNote, max(4000, e.Limits.BatchTokens*4/10))
 	}
 	// With the shared layout every step starts with the same system prompt
 	// and its batch's PR and diff text (the prefix), so a model that caches
@@ -722,8 +723,9 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 		}
 		kept = e.filter(res, in, kept) // fingerprints and dedupes findings the verifier added
 	}
-	crossCheckMissing(res, kept, everything, xf)
-	crossCheckMissing(res, res.Repeated, everything, xf)
+	changed := res.wholeChange(files)
+	crossCheckMissing(res, kept, changed, xf)
+	crossCheckMissing(res, res.Repeated, changed, xf)
 	e.rankAndCap(res, in, kept)
 	res.SeverityMix = severityMix(append(append([]Finding{}, res.Findings...), res.Overflow...))
 	e.checkReplies(ctx, res, &in)

@@ -3,7 +3,6 @@ package review
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/divmora/code-review-bot/internal/llm"
@@ -45,10 +44,9 @@ normal use takes ("do not merge yet"); an edge-case bug, a problem only in a mig
 maintainability problem is minor; style and naming are nitpicks. Reviewers tend to overstate: lower a severity the code does not support.
 
 A finding that says something is missing, not registered, not defined, not added or never set elsewhere ("the route is
-not registered", "this function is not defined", "no migration adds the column") is a false positive when another
-file changed in this pull request adds it: check <pr_evidence>, <changed_files> and <changed_but_not_shown> before
-confirming one. If the
-other file is not shown and its summary suggests it may add it, verdict "question".
+not registered", "this function is not defined", "no migration adds the column"), or asks whether it exists or was
+committed, is a false positive when another file changed in this pull request adds it: check <pr_evidence>,
+<changed_files> and <changed_but_not_shown> before confirming one. If the other file is not shown and its summary suggests it may add it, verdict "question".
 
 A finding can put its harm in other code or at a later time ("the next run skips it", "this counts as successful", "the
 watermark advances"). Find the code that reads the state in question, in the files shown and in <state_readers>, and
@@ -401,8 +399,8 @@ func (e *Engine) verifyPerStep(ctx context.Context, res *Result, in Input, byPat
 	}
 	// Both are small and decide "missing" findings: they get a floor even
 	// when the files above used up the budget.
-	extra := manifestBlock(all, res.FileSummaries, verifyManifestNote, max(4000, (budget-b.Len())/5))
-	extra += evidenceBlock(cands, slices.Concat(all, res.left), max(4000, (budget-b.Len()-len(extra))/3))
+	extra := res.manifest(all, verifyManifestNote, max(4000, (budget-b.Len())/5))
+	extra += evidenceBlock(cands, res.wholeChange(all), max(4000, (budget-b.Len()-len(extra))/3))
 	extra += fileUseBlock(ctx, in, cands)
 	extra += unknownNamesBlock(ctx, in, cands)
 	extra += xf.goneBlock(cands)
