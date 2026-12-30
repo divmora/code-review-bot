@@ -62,7 +62,8 @@ What to report:
   relaxation is intended.
 
 Fields:
-- start_line/end_line: NEW-side line numbers from the diff (equal for a single line).
+- start_line/end_line: NEW-side line numbers from the diff (equal for a single line). Give the lines that hold the problem
+  itself (the value put into the query, the wrong condition), not only the start of the statement or function they are in.
 - severity: critical (exploitable security hole, data loss, crash in common paths), major (a real bug or
   significant risk), minor (edge-case bug, maintainability problem), nitpick (style, naming, small polish).
   Calibrate it to the impact in this codebase, not to how sure you are or how much you care. Most findings in a

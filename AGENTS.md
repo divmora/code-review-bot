@@ -77,6 +77,9 @@ databases belong in the console. Don't add a long-running server here.
   (`ErrFileListCut`) rather than return a part, which makes the review a full one.
 - **A title is a person's** (`title.go`, issue #166): `title.mode: apply` replaces only one that says nothing, once
   per PR (`State.TitleSet`); ticket keys and the draft marker are kept in code (`KeepTitleParts`), never by prompt.
+- **A resolved thread is no fix** (`previous.go`, `fixes.go`, issue #169): an earlier finding is cleared by a change to
+  its lines, or by a change near them that the verifier's model says fixed it, with the code that does. No answer keeps the
+  finding, and `PrevFinding.CheckFrom` makes the next review ask again.
 - **PR content is untrusted**: prompts say so. Never let repo config choose arbitrary model
   endpoints; `allow_repo_model` only selects operator-defined profiles.
 - **Operator-only settings**: `review.approve` and `review.commands` come from the operator config

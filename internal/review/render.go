@@ -323,7 +323,7 @@ func summaryMarkdown(res *Result, opts SummaryOptions, rows int, keepSummaries b
 			fmt.Fprintf(&b, " %d dropped after a reply.", pf.Answered)
 		}
 		if pf.Dismissed > 0 {
-			b.WriteString(" Dismissed means resolved without a code change; those still count towards the scores.")
+			b.WriteString(" Dismissed means the thread was resolved, but the reported lines didn't change and no fix near them was found; those still count towards the scores and the approval. To clear one, change the code it is about, or ask for a full review if it is already fixed.")
 		}
 		b.WriteString("\n")
 		for i, f := range pf.DismissedList {
@@ -335,6 +335,7 @@ func summaryMarkdown(res *Result, opts SummaryOptions, rows int, keepSummaries b
 		}
 		b.WriteString("\n")
 	}
+	b.WriteString(fixChecksSection(res.FixChecks))
 	b.WriteString(repliesSection(res.Replies))
 	if res.Effort > 0 {
 		fmt.Fprintf(&b, "## Estimated code review effort\n\n🎯 %d (%s) | ⏱️ %s minutes\n\n", res.Effort, effortLabel[res.Effort], effortMinutes[res.Effort])

@@ -139,6 +139,11 @@ type answered struct {
 
 // commentFor finds the bot's comment for a finding, one with replies first.
 func commentFor(f Finding, existing []vcs.PostedComment) (vcs.PostedComment, bool) {
+	return findComment(f, existing, func(c vcs.PostedComment) bool { return worthChecking(c.Replies) })
+}
+
+// findComment finds the bot's comment for a finding among those that are ok.
+func findComment(f Finding, existing []vcs.PostedComment, ok func(vcs.PostedComment) bool) (vcs.PostedComment, bool) {
 	for _, same := range []func(vcs.PostedComment) bool{
 		func(c vcs.PostedComment) bool {
 			return f.Fingerprint != "" && c.Fingerprint == f.Fingerprint && c.Path == f.Path
@@ -146,7 +151,7 @@ func commentFor(f Finding, existing []vcs.PostedComment) (vcs.PostedComment, boo
 		func(c vcs.PostedComment) bool { return postedBefore(f, []vcs.PostedComment{c}) },
 	} {
 		for _, c := range existing {
-			if worthChecking(c.Replies) && same(c) {
+			if ok(c) && same(c) {
 				return c, true
 			}
 		}
