@@ -137,6 +137,9 @@ func TestExamplesParse(t *testing.T) {
 	if rc.MaxComments != 20 || len(rc.PathInstructions) != 3 || rc.IncludePath("docs/x.md") {
 		t.Errorf("example repo config not applied: %+v", rc)
 	}
+	if rc.Title.ModeFor("main") != TitleSuggest || rc.Title.ModeFor("staging") != TitleOff || rc.Title.TicketPattern != DefaultTicketPattern {
+		t.Errorf("example title not parsed: %+v", rc.Title)
+	}
 }
 
 func TestInlineConfigEnv(t *testing.T) {

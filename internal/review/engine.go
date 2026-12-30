@@ -166,9 +166,14 @@ type Result struct {
 	// Highlights are release-notes bullets for the PR description.
 	Highlights []Highlight `json:"highlights,omitempty"`
 	// SuggestedTitle is a generated Conventional Commits title; TitleAccurate
-	// tells whether the current title already fits.
+	// tells whether the current title already fits. SuggestedTitle keeps the
+	// current one's draft marker and ticket keys; it is empty with title.mode off.
 	SuggestedTitle string `json:"suggested_title,omitempty"`
 	TitleAccurate  bool   `json:"title_accurate"`
+	// TitleChange is the title set on the PR by this review (nil for none),
+	// and TitleSet the last one the bot set, kept in the summary's state.
+	TitleChange *TitleChange `json:"title_change,omitempty"`
+	TitleSet    string       `json:"-"`
 	// DescriptionCheck names what the PR description gets wrong or omits.
 	DescriptionCheck string `json:"description_check,omitempty"`
 	// Scores rate the change 1-100 (quality, security, maintainability).
@@ -1521,9 +1526,9 @@ func (e *Engine) walkthrough(ctx context.Context, res *Result, in Input, files [
 	res.Cohorts = fixCohorts(out.Cohorts, paths, res.FileSummaries)
 	res.Effort = max(1, min(5, int(out.Effort)))
 	res.Poem = strings.TrimSpace(out.Poem)
-	res.SuggestedTitle = strings.TrimSpace(strings.SplitN(out.Title, "\n", 2)[0])
-	if len(res.SuggestedTitle) > 100 {
-		res.SuggestedTitle = res.SuggestedTitle[:100]
+	res.SuggestedTitle = cutRunes(strings.TrimSpace(strings.SplitN(strings.TrimSpace(out.Title), "\n", 2)[0]), maxGeneratedTitle)
+	if in.PR != nil {
+		res.SuggestedTitle = KeepTitleParts(in.PR.Title, res.SuggestedTitle, in.PR.HeadBranch, in.Repo.Title)
 	}
 	res.TitleAccurate = out.TitleOK == nil || *out.TitleOK
 	res.DescriptionCheck = strings.TrimSpace(out.DescriptionCheck)

@@ -199,6 +199,10 @@
         <tr><td><code>high_level_summary_instructions</code></td><td></td><td></td><td>How to write the summary.</td></tr>
         <tr><td><code>auto_title_placeholder</code></td><td><code>@codereview</code></td><td></td><td>Put it in the title to get a generated one.</td></tr>
         <tr><td><code>auto_title_instructions</code></td><td></td><td></td><td>How to write the title.</td></tr>
+        <tr><td><code>title.mode</code></td><td><code>suggest</code></td><td></td><td><code>off</code>, <code>suggest</code> (a better title in the walkthrough) or <code>apply</code> (also replace a title that says nothing, such as "fix" or a lone ticket key, at most once per PR).</td></tr>
+        <tr><td><code>title.base_branches</code></td><td>all</td><td></td><td>Suggest and apply only on PRs into matching branches; <code>!glob</code> excludes.</td></tr>
+        <tr><td><code>title.ticket_pattern</code></td><td><code>[A-Z][A-Z0-9]+-\d+</code></td><td></td><td>Regular expression for ticket keys a new title keeps; <code>none</code> keeps none.</td></tr>
+        <tr><td><code>title.ticket_from_branch</code></td><td><code>false</code></td><td></td><td>Take the key from the source branch when the title has none.</td></tr>
         <tr><td><code>score_labels</code></td><td><code>false</code></td><td><code>--score-labels</code></td><td>Set Quality, Security and Maintainability score labels (with <code>--post</code>).</td></tr>
         <tr><td><code>commit_status</code></td><td><code>false</code></td><td><code>--commit-status</code></td><td>Set a <code>codereview</code> status on the commit (with <code>--post</code>).</td></tr>
         <tr><td><code>fail_on</code></td><td>none</td><td><code>--fail-on</code></td><td>Exit 3 at this severity or above. A repository can only make the operator's stricter.</td></tr>
@@ -214,6 +218,8 @@
  "diagram": "auto",
  "labels": {"mode": "suggest", "allow": ["type::*", "bug::*"],
             "deny": ["type::ignore"], "require": {"type::bug": ["bug::*"]}},
+ "title": {"mode": "apply", "base_branches": ["!staging"]},
+ "auto_title_instructions": "replaces the repository's",
  "learnings": [{"text": "...", "path": "api/**"}]}</pre></div>
 
     <h2 id="env">Environment variables</h2>

@@ -71,7 +71,12 @@ high_level_summary: true                     # append "Summary by codereview" to
 # high_level_summary_placeholder: "@codereview summary"
 # high_level_summary_instructions: "Group by module; mention migrations."
 # auto_title_placeholder: "@codereview"      # in the title -> replaced with a generated title
-# auto_title_instructions: "Prefix with the Jira key, e.g. PROJ-123."
+# auto_title_instructions: "Use the module name as the scope."
+title:
+  mode: suggest                              # off | suggest | apply (also replace a title that says nothing, e.g. "fix")
+  base_branches: ["!staging"]                # not on PRs into staging; empty = any base branch
+  ticket_pattern: '[A-Z][A-Z0-9]+-\d+'       # keys a new title keeps from the current one; none = keep none
+  ticket_from_branch: false                  # take the key from the source branch when the title has none
 
 # Pick one of the operator's model profiles (only if they set allow_repo_model).
 # model: anthropic

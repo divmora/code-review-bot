@@ -275,7 +275,7 @@ docker run --rm -v "$PWD:/workspace" -e CODEREVIEW_MODEL -e ANTHROPIC_API_KEY \
         <ul class="check">
           <li><svg class="i"><use href="#i-check"/></svg><span><b>AGENTS.md and friends:</b> project guidelines, plus folder-level AGENTS.md, are checked against every change.</span></li>
           <li><svg class="i"><use href="#i-check"/></svg><span><b>Description check:</b> the bot says when the description misses or misstates what the code does, and suggests a title.</span></li>
-          <li><svg class="i"><use href="#i-check"/></svg><span><b>Never rewrites authors:</b> its summary goes in its own block; titles change only when you add the placeholder.</span></li>
+          <li><svg class="i"><use href="#i-check"/></svg><span><b>Never rewrites authors:</b> its summary goes in its own block; titles change only when you add the placeholder or turn on <code>title.mode: apply</code>.</span></li>
           <li><svg class="i"><use href="#i-check"/></svg><span><b>Noise control:</b> profiles, severity thresholds, a comment budget, and lockfiles, generated and vendored files skipped.</span></li>
           <li><svg class="i"><use href="#i-check"/></svg><span><b>Scores and status:</b> <code>score_labels</code> sets <code>Quality Score::85</code>-style labels, and <code>commit_status</code> marks each reviewed commit (or the <code>--score-labels</code> and <code>--commit-status</code> flags).</span></li>
           <li><svg class="i"><use href="#i-check"/></svg><span><b>The operator keeps control:</b> approvals and the <code>@bot</code> command footer are set in the operator config only, and a repository can only make <code>fail_on</code> stricter.</span></li>

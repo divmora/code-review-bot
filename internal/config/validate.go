@@ -104,6 +104,9 @@ func (c *Config) Check() error {
 	if err := c.Review.Defaults.Labels.validate(); err != nil {
 		errs = append(errs, fmt.Errorf("review.defaults.%w", err))
 	}
+	if err := c.Review.Defaults.Title.validate(); err != nil {
+		errs = append(errs, fmt.Errorf("review.defaults.%w", err))
+	}
 	errs = append(errs, c.Review.Approve.Check("review.approve")...)
 	return errors.Join(errs...)
 }

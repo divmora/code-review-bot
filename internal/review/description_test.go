@@ -40,12 +40,3 @@ func TestDescriptionBlockAndApply(t *testing.T) {
 		t.Errorf("strip = %q", StripDescriptionBlock(got))
 	}
 }
-
-func TestApplyTitle(t *testing.T) {
-	if got, ok := ApplyTitle("WIP @CodeReview", "fix(phone): route role 8 to DTA Admin", "@codereview"); !ok || got != "fix(phone): route role 8 to DTA Admin" {
-		t.Errorf("placeholder title: %q %v", got, ok)
-	}
-	if _, ok := ApplyTitle("Make DD approval final", "fix: x", "@codereview"); ok {
-		t.Error("titles without the placeholder are never changed")
-	}
-}

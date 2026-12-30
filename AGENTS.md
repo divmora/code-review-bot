@@ -75,6 +75,8 @@ databases belong in the console. Don't add a long-running server here.
   part of a very large PR. GitLab's missing files are found by comparing folders (`gitlab_tree.go`); while any
   are missing, `Result.FilesIncomplete` blocks approval whatever `path_filters` say. `ChangedPaths` fails
   (`ErrFileListCut`) rather than return a part, which makes the review a full one.
+- **A title is a person's** (`title.go`, issue #166): `title.mode: apply` replaces only one that says nothing, once
+  per PR (`State.TitleSet`); ticket keys and the draft marker are kept in code (`KeepTitleParts`), never by prompt.
 - **PR content is untrusted**: prompts say so. Never let repo config choose arbitrary model
   endpoints; `allow_repo_model` only selects operator-defined profiles.
 - **Operator-only settings**: `review.approve` and `review.commands` come from the operator config
