@@ -212,6 +212,9 @@ type Result struct {
 	// model saw just the changed lines: at least minSameEdit files make the
 	// same edit.
 	ChangedLinesOnly []string `json:"changed_lines_only,omitempty"`
+	// LongLines are the changed lines too long for a prompt of which only
+	// the changed parts were read (issue #174).
+	LongLines []LongLine `json:"long_lines,omitempty"`
 	// Diagram is the flow diagram (issue #34; nil when none was drawn),
 	// DiagramNote why none was, and DiagramUsage its tokens (also counted
 	// in Usage).
@@ -302,7 +305,8 @@ type Input struct {
 	// PrevDeletions are the deletion-only files an earlier review read in
 	// full; the others are reviewed even when OnlyPaths leaves them out.
 	PrevDeletions map[string]bool
-	// PrevDeletionParts are the large deletions read in part so far.
+	// PrevDeletionParts are the large deletions, and other large changes,
+	// read in part so far.
 	PrevDeletionParts map[string]ReadPart
 	// PrevCovered are the files earlier reviews read, with the commit each
 	// was read at, still as it was then unless OnlyPaths has it. A file
@@ -443,15 +447,20 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 		}
 		res.left = append(res.left, f)
 		res.Skipped = append(res.Skipped, SkippedFile{Path: f.Path, Reason: SkipOverLimit})
+		res.keepPart(f.Path, in.PrevDeletionParts[f.Path])
 	}
 	// Deletions get what is left of max_files and a token budget of their
 	// own, so a mass deletion doesn't cost the rest of the PR its review.
 	whole := slices.Clone(files)
 	removed, parts, tooMany := e.admitRemovals(in, removals, e.Limits.MaxFiles-len(files))
 	for _, s := range tooMany {
-		if i := slices.IndexFunc(removals, func(f *diff.File) bool { return f.Path == s.Path }); !in.OnlyPaths[s.Path] && in.deletionSettled(s.Path) {
+		i := slices.IndexFunc(removals, func(f *diff.File) bool { return f.Path == s.Path })
+		if !in.OnlyPaths[s.Path] && in.deletionSettled(s.Path) {
 			res.keepReviewed(in, removals[i])
 			continue
+		}
+		if s.Reason == SkipOverLimit {
+			res.left = append(res.left, removals[i])
 		}
 		res.Skipped = append(res.Skipped, s)
 		if p, ok := in.PrevDeletionParts[s.Path]; ok {
@@ -465,8 +474,19 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 		}
 		files = append(files, f)
 	}
-	for _, f := range files {
+	// shown is files as the prompts have them: very long lines in pieces, and
+	// of a change too large for one review only the part to read now.
+	shown := make([]*diff.File, len(files))
+	longLines := map[string][]LongLine{}
+	for i, f := range files {
 		byPath[f.Path] = f
+		shown[i], longLines[f.Path] = cutLongLines(f, e.longLine())
+	}
+	e.readInParts(in, shown, parts)
+	for i, f := range shown {
+		if p := parts[f.Path]; p != nil && !f.RemovedOnly() {
+			shown[i] = p.file
+		}
 	}
 	everything := slices.Concat(files, res.left)
 	upNotes := e.checkUpgrades(ctx, in, res, in.upgradesOf(ups, everything))
@@ -520,7 +540,22 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 	for p, n := range e.constantNotes(ctx, in, files, contents) {
 		notes[p] += n
 	}
-	units := e.buildUnits(in, slices.Concat(files, anchors), contents, notes, picked.compact)
+	for i, f := range files {
+		if inPieces(shown[i]) {
+			notes[f.Path] += longLineNote
+		}
+		if p := parts[f.Path]; p != nil && !f.RemovedOnly() {
+			notes[f.Path] += changePartNote(p)
+			if s := in.PrevFileSummaries[f.Path]; p.from > 0 && s != "" {
+				res.FileSummaries[f.Path] = s // of the parts read before
+			}
+		}
+	}
+	// Looked up above in full, shown without the length of very long lines.
+	for p, c := range contents {
+		contents[p] = clipLines(c, e.longLine())
+	}
+	units := e.buildUnits(in, slices.Concat(shown, anchors), contents, notes, picked.compact)
 	batches := pack(units, e.Limits.BatchTokens-xf.reserve(e.Limits.BatchTokens), linkGroups(files))
 	for _, b := range batches {
 		seen := map[string]bool{}
@@ -683,7 +718,12 @@ func (e *Engine) Run(ctx context.Context, in Input) (*Result, error) {
 	if failed == len(batches) {
 		return nil, fmt.Errorf("all %d review batches failed: %s", failed, strings.Join(res.Errors, "; "))
 	}
-	for _, f := range files {
+	for i, f := range files {
+		for _, l := range longLines[f.Path] {
+			if shown[i].HunkFor(l.Line) != nil {
+				res.LongLines = append(res.LongLines, l)
+			}
+		}
 		if p := parts[f.Path]; p != nil {
 			if incomplete[f.Path] {
 				p.to = p.from // read it again
@@ -881,6 +921,7 @@ func cutHunk(h diff.Hunk, maxChars int) []diff.Hunk {
 }
 
 func finishPiece(h diff.Hunk) diff.Hunk {
+	lastNew, lastOld := 0, 0 // a long line has several pieces
 	for _, l := range h.Lines {
 		if l.NewNo > 0 && h.NewStart == 0 {
 			h.NewStart = l.NewNo
@@ -888,11 +929,13 @@ func finishPiece(h diff.Hunk) diff.Hunk {
 		if l.OldNo > 0 && h.OldStart == 0 {
 			h.OldStart = l.OldNo
 		}
-		if l.Kind != diff.Del {
+		if l.Kind != diff.Del && l.NewNo != lastNew {
 			h.NewLines++
+			lastNew = l.NewNo
 		}
-		if l.Kind != diff.Add {
+		if l.Kind != diff.Add && l.OldNo != lastOld {
 			h.OldLines++
+			lastOld = l.OldNo
 		}
 	}
 	return h
@@ -1149,7 +1192,9 @@ func validateLines(f *diff.File, c rawComment) (Finding, bool) {
 	if keepSuggestion {
 		fd.Suggestion = cleanSuggestion(c.suggest)
 		// A suggestion identical to the current code is noise.
-		if fd.Suggestion != "" && fd.Suggestion == currentText(h, start, end) {
+		// One for a very long line was written without seeing all of it.
+		cur := currentText(h, start, end)
+		if fd.Suggestion == cur || slices.ContainsFunc(strings.Split(cur, "\n"), func(l string) bool { return len(l) > minLongLine }) {
 			fd.Suggestion = ""
 		}
 	}

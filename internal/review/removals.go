@@ -49,55 +49,79 @@ func (in Input) deletionSettled(p string) bool {
 	return in.PrevDeletions[p] && !slices.ContainsFunc(in.PrevFindings, func(f PrevFinding) bool { return f.Path == p })
 }
 
-// ReadPart is how far earlier reviews read a deleted file that doesn't fit
-// in one: its first Lines removed lines. Hash identifies all of them.
+// ReadPart is how far earlier reviews read a deleted file, or a large change
+// (issue #174), that doesn't fit in one: the first Lines lines of its diff.
+// Hash identifies all of them.
 type ReadPart struct {
 	Lines int    `json:"lines"`
 	Hash  string `json:"hash"`
 }
 
-// removalPart is what one review reads of a deleted file: the removed lines
-// after the first from, up to to.
-type removalPart struct {
+// filePart is what one review reads of a deleted file or a large change: the
+// lines of the diff after the first from, up to to.
+type filePart struct {
 	file            *diff.File
 	from, to, total int
 	hash            string
 	chars           int
+	lastLine        int // the new file's line that to is at
 }
 
-func (p *removalPart) done() bool { return p.to == p.total }
+func (p *filePart) done() bool { return p.to == p.total }
 
 // skipReason says that the file is only read in part, and how far.
-func (p *removalPart) skipReason(continues bool) string {
+func (p *filePart) skipReason(continues bool) string {
+	if !p.file.RemovedOnly() {
+		if !continues {
+			return fmt.Sprintf("%s (read up to line %d)", SkipChangeTooLarge, p.lastLine)
+		}
+		return fmt.Sprintf("%s; read up to line %d, %d of %d %s of the diff, the next review continues", SkipChangeTooLarge, p.lastLine, p.to, p.total, p.unit())
+	}
 	if !continues {
 		return SkipDeletionTooLarge
 	}
-	return fmt.Sprintf("%s; %d of %d lines read, the next review continues", SkipDeletionTooLarge, p.to, p.total)
+	return fmt.Sprintf("%s; %d of %d %s read, the next review continues", SkipDeletionTooLarge, p.to, p.total, p.unit())
+}
+
+// unit is what from, to and total count.
+func (p *filePart) unit() string {
+	if inPieces(p.file) {
+		return "lines (or pieces of long lines)"
+	}
+	return "lines"
+}
+
+// partBudget is what a review reads, in characters, of the deleted files and
+// again of the changes too large for one review.
+func (e *Engine) partBudget() int {
+	return max(e.Limits.DeletionBatches, 1) * e.Limits.BatchTokens * charsPerToken
 }
 
 // admitRemovals picks the deletions to review: at most room files, smallest
 // first. Of the deleted files that don't fit in the token budget, or that an
 // earlier review began, parts has what to read now, by path.
-func (e *Engine) admitRemovals(in Input, fs []*diff.File, room int) (kept []*diff.File, parts map[string]*removalPart, skipped []SkippedFile) {
-	parts = map[string]*removalPart{}
+func (e *Engine) admitRemovals(in Input, fs []*diff.File, room int) (kept []*diff.File, parts map[string]*filePart, skipped []SkippedFile) {
+	parts = map[string]*filePart{}
 	fs = slices.Clone(fs)
 	sort.SliceStable(fs, func(i, j int) bool { return fs[i].DeletedCount() < fs[j].DeletedCount() })
-	budget := max(e.Limits.DeletionBatches, 1) * e.Limits.BatchTokens * charsPerToken
+	budget := e.partBudget()
+	// The deletions would have fit by themselves: other files took the room.
+	crowded := room <= 0 || len(fs) <= e.Limits.MaxFiles
 	for _, f := range fs {
 		if len(kept) >= room {
-			skipped = append(skipped, SkippedFile{Path: f.Path, Reason: SkipTooManyDeletions})
+			reason := SkipTooManyDeletions
+			if crowded || !f.RemovedOnly() {
+				reason = SkipOverLimit
+			}
+			skipped = append(skipped, SkippedFile{Path: f.Path, Reason: reason})
 			continue
 		}
 		if !f.RemovedOnly() {
 			kept = append(kept, f) // split by hunk like any modified file
 			continue
 		}
-		p := e.nextPart(f, in.PrevDeletionParts[f.Path], budget)
-		if p.to == p.from {
-			// Its next line alone is more than a prompt takes.
-			skipped = append(skipped, SkippedFile{Path: f.Path, Reason: SkipDeletionTooLarge})
-			continue
-		}
+		cut, _ := cutLongLines(f, e.longLine())
+		p := e.nextPart(cut, in.PrevDeletionParts[f.Path], budget)
 		budget -= p.chars
 		kept = append(kept, f)
 		if p.from > 0 || !p.done() {
@@ -107,13 +131,23 @@ func (e *Engine) admitRemovals(in Input, fs []*diff.File, room int) (kept []*dif
 	return kept, parts, skipped
 }
 
-// nextPart takes the removed lines of f that follow what was read before:
-// as many as fit in budget characters, and at least the first few.
-func (e *Engine) nextPart(f *diff.File, read ReadPart, budget int) *removalPart {
+// nextPart takes the lines of f's diff that follow what was read before: as
+// many as fit in budget characters, and at least the first few. f has its
+// long lines cut.
+func (e *Engine) nextPart(f *diff.File, read ReadPart, budget int) *filePart {
 	sum := sha256.New()
-	p := &removalPart{total: f.DeletedCount()}
+	p := &filePart{}
+	removed := f.RemovedOnly()
+	lastChange := 0
 	for _, h := range f.Hunks {
 		for _, l := range h.Lines {
+			p.total++
+			if l.Kind != diff.Context {
+				lastChange = p.total
+			}
+			if !removed {
+				_, _ = sum.Write([]byte{byte(l.Kind)})
+			}
 			_, _ = io.WriteString(sum, l.Text+"\n")
 		}
 	}
@@ -124,30 +158,65 @@ func (e *Engine) nextPart(f *diff.File, read ReadPart, budget int) *removalPart 
 	p.to = p.from
 	c := *f
 	c.Hunks = nil
-	maxLine := e.Limits.BatchTokens * charsPerToken * 3 / 4
 	i, full := 0, false
 	for _, h := range f.Hunks {
 		cur := diff.Hunk{Section: h.Section}
 		for _, l := range h.Lines {
-			if i++; i <= p.from || full {
+			if i++; i <= p.from {
+				p.lastLine = max(p.lastLine, l.NewNo)
+				continue
+			}
+			if full {
 				continue
 			}
 			n := len(l.Text) + 11 // with its number
 			short := p.to-p.from < shortRemovalLines && p.chars+n <= shortRemovalChars
-			if n > maxLine || (!short && p.chars+n > budget) {
+			if p.to > p.from && !short && p.chars+n > budget {
 				full = true
 				continue
 			}
 			p.chars += n
 			p.to++
+			p.lastLine = max(p.lastLine, l.NewNo)
 			cur.Lines = append(cur.Lines, l)
 		}
 		if len(cur.Lines) > 0 {
 			c.Hunks = append(c.Hunks, finishPiece(cur))
 		}
 	}
+	if !removed && c.RemovedOnly() {
+		// It must not pass for a deleted file, whose lines are numbered on
+		// the old side, and a finding needs a numbered line to be on.
+		addNumberedLine(&c, f)
+	}
+	if p.to >= lastChange { // only unchanged lines are left
+		p.to = p.total
+	}
 	p.file = &c
 	return p
+}
+
+// addNumberedLine adds to the last hunk of part, a part of f's diff with
+// removed lines only, the closest line after or else before them that is in
+// the new file.
+func addNumberedLine(part, f *diff.File) {
+	last := &part.Hunks[len(part.Hunks)-1]
+	at := last.Lines[len(last.Lines)-1].OldNo
+	for _, h := range f.Hunks {
+		i := slices.IndexFunc(h.Lines, func(l diff.Line) bool { return l.Kind == diff.Del && l.OldNo == at })
+		if i < 0 {
+			continue
+		}
+		numbered := func(l diff.Line) bool { return l.Kind != diff.Del }
+		if j := slices.IndexFunc(h.Lines[i:], numbered); j >= 0 {
+			last.Lines = append(last.Lines, h.Lines[i+j])
+		} else if j := slices.IndexFunc(h.Lines, numbered); j >= 0 {
+			last.Lines = slices.Insert(last.Lines, 0, h.Lines[j])
+		}
+		last.OldStart, last.OldLines, last.NewStart, last.NewLines = 0, 0, 0, 0
+		*last = finishPiece(*last)
+		return
+	}
 }
 
 // annotated renders hunks of f: with old line numbers when f has no others.
@@ -236,7 +305,7 @@ func (cf *crossFile) stillNeeded(f Finding) bool {
 // removalNotes is the note for each file the change removes definitions or
 // only removes lines from, by path. files are the whole files, parts what is
 // shown of those read in parts.
-func removalNotes(files []*diff.File, parts map[string]*removalPart, xf *crossFile) map[string]string {
+func removalNotes(files []*diff.File, parts map[string]*filePart, xf *crossFile) map[string]string {
 	out := map[string]string{}
 	for _, f := range files {
 		if !onlyRemoves(f) {
@@ -252,7 +321,7 @@ func removalNotes(files []*diff.File, parts map[string]*removalPart, xf *crossFi
 		} else {
 			b.WriteString("- Removed lines have no number: put a finding on the nearest numbered line of the same hunk.\n")
 		}
-		if p := parts[f.Path]; p != nil {
+		if p := parts[f.Path]; p != nil && f.RemovedOnly() {
 			shown := fmt.Sprintf("the first %d of its %d removed lines are below", p.to, p.total)
 			if p.from > 0 {
 				shown = fmt.Sprintf("lines %d to %d of its %d removed lines are below, and earlier reviews read the ones before", p.from+1, p.to, p.total)

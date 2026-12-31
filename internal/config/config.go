@@ -48,7 +48,8 @@ type Review struct {
 	// BatchTokens caps the estimated prompt tokens per LLM call.
 	BatchTokens int `yaml:"batch_tokens"`
 	// DeletionBatches bounds how much of the PR's deleted files one review
-	// reads, in batches (default 3); the next review reads on.
+	// reads, in batches (default 3), and again how much of the changes too
+	// large for one review; the next review reads on.
 	DeletionBatches int `yaml:"deletion_batches"`
 	// MaxFiles skips reviews of PRs with more reviewable files than this.
 	MaxFiles int `yaml:"max_files"`

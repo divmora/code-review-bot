@@ -39,6 +39,7 @@ const (
 const (
 	SkipDeletedNoContent  = "deleted, and the diff doesn't show its content"
 	SkipDeletionTooLarge  = "deletion too large to review in full"
+	SkipChangeTooLarge    = "change too large for one review"
 	SkipTooManyDeletions  = "too many deletions to review"
 	SkipOverLimit         = "over max_files, not reviewed yet"
 	skipIgnoredByDefault  = "ignored by default (lockfile, generated, vendored or asset)"

@@ -29,7 +29,7 @@ func TestGitLabWithheldDiffs(t *testing.T) {
 		"base1 app/Big.php": before, "head1 app/Big.php": after,
 		"base1 app/Old.php": before, "head1 app/New.php": after,
 		"base1 gone.php":  "a\nb\n",
-		"base1 biglib.js": big, "base1 huge.js": strings.Repeat(big, 8),
+		"base1 biglib.js": big, "base1 huge.js": strings.Repeat(big, 8), "head1 huge.json": strings.Repeat(big, 8),
 		"head1 new.php":  "a\nb",
 		"head1 big.json": big,
 		"base1 x.bin":    "a\x00b", "head1 x.bin": "a\x00c",
@@ -47,13 +47,14 @@ func TestGitLabWithheldDiffs(t *testing.T) {
 				{"old_path":"huge.js","new_path":"huge.js","deleted_file":true,"diff":"","too_large":true},
 				{"old_path":"new.php","new_path":"new.php","new_file":true,"diff":"","collapsed":true},
 				{"old_path":"big.json","new_path":"big.json","new_file":true,"diff":"","too_large":true},
+				{"old_path":"huge.json","new_path":"huge.json","new_file":true,"diff":"","too_large":true},
 				{"old_path":"x.bin","new_path":"x.bin","diff":"","too_large":true},
 				{"old_path":"mode.sh","new_path":"mode.sh","diff":"","collapsed":true},
 				{"old_path":"lost.php","new_path":"lost.php","diff":"","too_large":true}]`)
 			return
 		}
 		if strings.HasSuffix(r.URL.Path, "/merge_requests/7") {
-			_, _ = io.WriteString(w, `{"changes_count":"11"}`)
+			_, _ = io.WriteString(w, `{"changes_count":"12"}`)
 			return
 		}
 		_, p, _ := strings.Cut(r.URL.Path, "/repository/files/")
@@ -66,7 +67,7 @@ func TestGitLabWithheldDiffs(t *testing.T) {
 	}))
 	defer srv.Close()
 	files, err := NewGitLab(srv.URL, "t", false).Files(context.Background(), &PR{Ref: Ref{Repo: "g/p", Number: 7}, BaseSHA: "base1", HeadSHA: "head1"})
-	if err != nil || len(files) != 11 {
+	if err != nil || len(files) != 12 {
 		t.Fatalf("%d files, %v", len(files), err)
 	}
 	by := map[string]diff.File{}
@@ -83,15 +84,16 @@ func TestGitLabWithheldDiffs(t *testing.T) {
 		"app/New.php": {1, 3, 2, false, ""},
 		"gone.php":    {0, 2, 1, false, ""},
 		"biglib.js":   {0, 20000, 1, false, ""},
-		"huge.js":     {0, 0, 0, true, "the change itself is over 2048 KB"},
+		"huge.js":     {0, 0, 0, true, "the change itself is over 2 MB"},
 		"new.php":     {2, 0, 1, false, ""},
-		"big.json":    {0, 0, 0, true, "the change itself is over 200 KB"},
+		"big.json":    {20000, 0, 1, false, ""},
+		"huge.json":   {0, 0, 0, true, "the change itself is over 2 MB"},
 		"x.bin":       {0, 0, 0, false, ""},
 		"mode.sh":     {0, 0, 0, false, ""},
 		"lost.php":    {0, 0, 0, true, "the new file wasn't found"},
 	} {
 		f := by[path]
-		if f.AddedCount() != want.add || f.DeletedCount() != want.del || len(f.Hunks) != want.hunks || f.Truncated != want.truncated || f.TruncatedWhy != want.why || f.Binary != (path == "x.bin") {
+		if f.AddedCount() != want.add || f.DeletedCount() != want.del || len(f.Hunks) != want.hunks || f.Truncated != want.truncated || f.TruncatedWhy != want.why || f.Binary != (path == "x.bin") || len(f.Hunks) > 0 && f.Withheld != (path != "small.php") {
 			t.Errorf("%s: +%d/-%d in %d hunk(s), truncated %v (%q), binary %v", path, f.AddedCount(), f.DeletedCount(), len(f.Hunks), f.Truncated, f.TruncatedWhy, f.Binary)
 		}
 	}

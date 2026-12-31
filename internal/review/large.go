@@ -395,7 +395,14 @@ func (r *Result) keepReviewed(in Input, f *diff.File) {
 	}
 }
 
-// keepPart keeps for the next review how far a deleted file was read.
+// readsOn reports whether a file was read in part and the next review goes
+// on with it.
+func readsOn(reason string) bool {
+	return strings.HasPrefix(reason, SkipDeletionTooLarge+";") || strings.HasPrefix(reason, SkipChangeTooLarge+";")
+}
+
+// keepPart keeps for the next review how far a deleted file or a large change
+// was read.
 func (r *Result) keepPart(path string, p ReadPart) {
 	if p.Lines == 0 {
 		return
@@ -429,7 +436,7 @@ func (r *Result) cover(in Input, unread map[string]bool) {
 		case SkipTooManyDeletions:
 			r.pending++
 		default:
-			if strings.HasPrefix(s.Reason, SkipDeletionTooLarge+";") { // the next review reads on
+			if readsOn(s.Reason) {
 				r.pending++
 			}
 		}
