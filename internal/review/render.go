@@ -84,7 +84,8 @@ type State struct {
 	// count as reviewed in the next incremental review: a deletion that was
 	// skipped (or predates issue #104) must not pass as unchanged.
 	Deletions []string `json:"deletions,omitempty"`
-	// DeletionParts are the large deletions read in part, by path.
+	// DeletionParts are the large deletions, and other large changes, read
+	// in part, by path.
 	DeletionParts map[string]ReadPart `json:"deletion_parts,omitempty"`
 	// Covered are the files reviewed so far, by the commit they were read
 	// at (see CoveredFiles), and Pending how many the last review left for
@@ -385,6 +386,19 @@ func summaryMarkdown(res *Result, opts SummaryOptions, rows int, keepSummaries b
 	}
 	if n := len(res.ChangedLinesOnly); n > 0 {
 		fmt.Fprintf(&b, "- **Same edit:** %s an edit with many others and got a review of the changed lines only\n", plural(n, "file shares", "files share"))
+	}
+	if n := len(res.LongLines); n > 0 {
+		b.WriteString("- **Very long lines:** only the changed parts and some text around them were read of ")
+		for i, l := range res.LongLines[:min(n, maxLongLinesOut)] {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			b.WriteString(l.String())
+		}
+		if n > maxLongLinesOut {
+			fmt.Fprintf(&b, " and %d more", n-maxLongLinesOut)
+		}
+		b.WriteString("\n")
 	}
 	fmt.Fprintf(&b, "- **Comments:** %d posted", opts.Posted)
 	if res.AlreadyPosted > 0 {

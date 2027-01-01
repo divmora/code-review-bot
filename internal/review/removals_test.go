@@ -53,7 +53,7 @@ func runScripted(t *testing.T, lim config.Review, in Input, comments, verify str
 	}
 	var prompts []string
 	for _, r := range fake.requests {
-		prompts = append(prompts, r.Messages[0].Content)
+		prompts = append(prompts, r.Prefix+r.Messages[0].Content)
 	}
 	return res, prompts
 }
@@ -268,12 +268,12 @@ func TestFailedPartIsReadAgain(t *testing.T) {
 	}
 }
 
-// A line that no prompt can take keeps the file unreviewed for good.
+// A deleted line longer than a prompt takes is read in pieces.
 func TestDeletionWithHugeLine(t *testing.T) {
 	lim := limits()
-	lim.BatchTokens = 3000
+	lim.BatchTokens, lim.DeletionBatches = 3000, 6
 	res, _ := runScripted(t, lim, deletionInput(t, fileOf(t, "bundle.js", diff.Deleted, "@@ -1 +0,0 @@\n-"+strings.Repeat("x", 50000))), "", "")
-	if len(res.Reviewed) != 0 || len(res.Skipped) != 1 || res.Skipped[0].Reason != SkipDeletionTooLarge || res.pending != 0 {
+	if len(res.Reviewed) != 1 || len(res.Skipped) != 0 || res.pending != 0 {
 		t.Errorf("reviewed %v, skipped %v, pending %d", res.Reviewed, res.Skipped, res.pending)
 	}
 }
@@ -289,6 +289,18 @@ func TestDeletionsShareMaxFiles(t *testing.T) {
 	res, _ := runScripted(t, lim, deletionInput(t, files...), "", "")
 	if len(res.Reviewed) != 3 || res.Reviewed[0] != "main.go" || len(res.Skipped) != 3 || res.Skipped[0].Reason != SkipTooManyDeletions {
 		t.Errorf("reviewed %v, skipped %v", res.Reviewed, res.Skipped)
+	}
+}
+
+// When other files took the room, "too many deletions" is the wrong reason
+// (issue #174).
+func TestDeletionsWithoutRoom(t *testing.T) {
+	files := []diff.File{testFiles(t)[0], fileOf(t, "less.go", diff.Modified, removedLinesPatch), fileOf(t, "gone.go", diff.Deleted, deletedPatch)}
+	lim := limits()
+	lim.MaxFiles = 1
+	res, _ := runScripted(t, lim, deletionInput(t, files...), "", "")
+	if len(res.Skipped) != 1+1 || res.Skipped[0].Reason != SkipOverLimit || res.Skipped[1].Reason != SkipOverLimit || res.Coverage.OverLimit != 2 || res.pending != 2 {
+		t.Errorf("skipped %v, coverage %+v, pending %d", res.Skipped, res.Coverage, res.pending)
 	}
 }
 

@@ -379,7 +379,14 @@ func (e *Engine) verifyPerStep(ctx context.Context, res *Result, in Input, byPat
 			shown = visible{spans: spansAround(lineCount(contents[f.Path]), f.Hunks, 0)}
 			block = fileBlock(f, f.Hunks, nil, notes[f.Path], "")
 			if b.Len()+len(block) > budget {
-				continue
+				// A very large change: only what the findings are on.
+				cut, _ := cutLongLines(f, e.longLine())
+				hunks := near(cut, findings, budget/8)
+				block = fileBlock(f, hunks, nil, notes[f.Path], "")
+				if len(hunks) == 0 || b.Len()+len(block) > budget {
+					continue
+				}
+				shown = visible{spans: spansAround(lineCount(contents[f.Path]), hunks, 0)}
 			}
 		}
 		b.WriteString(dropRepeatedConstants(block, seen))

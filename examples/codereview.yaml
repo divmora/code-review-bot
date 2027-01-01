@@ -67,7 +67,7 @@ allow_repo_model: false
 review:
   concurrency: 4            # parallel LLM calls per review
   batch_tokens: 40000       # estimated prompt tokens per LLM call
-  # deletion_batches: 3     # how much of the deleted files one review reads, in batches; the next review reads on
+  # deletion_batches: 3     # how much of the deleted files one review reads, in batches, and as much again of very large changes; the next review reads on
   max_files: 150            # files per review: a larger PR gets its riskiest files first, the next review continues
   full_file_max_lines: 800  # files up to this size are sent whole for context
   context_lines: 60         # larger files: this many lines around each change

@@ -127,6 +127,8 @@ func candidate(n int, f Finding, files map[string]*diff.File) string {
 			t := l.Text
 			if secretLine(t) {
 				t = "[line hidden: looks like a credential]"
+			} else if len(t) > minLongLine {
+				t = clip(t)
 			}
 			note := ""
 			if l.sameValue { // the only trace of it when the line is hidden

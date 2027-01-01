@@ -67,6 +67,9 @@ databases belong in the console. Don't add a long-running server here.
   next review reads on (`State.DeletionParts`). One no model reads (binary, minified) passes only with
   `review.approve.unused_deletions` and a complete lookup that finds nothing naming it (`unused.go`, issue #149);
   when in doubt it blocks.
+- **A large change is read in full before it counts** (`bigchange.go`, issue #174): a withheld diff over 200 KB is read in
+  parts like a large deletion (same `State.DeletionParts` and `deletion_batches`). A line too long for a prompt is shown in
+  pieces that hold every changed byte; only prompts get the pieces, findings and fingerprints use the real lines.
 - **An unreviewed file never passes as unchanged**: the summary's state keeps which files were read at which
   commit (`State.Covered`); an incremental review takes any other file, whether or not the push touched it.
 - **Files read by an earlier review stay part of the change** (`Result.wholeChange`, issue #163): an incremental

@@ -108,7 +108,7 @@ func skippedList(res *Result) string {
 			reasons = append(reasons, s.Reason)
 		}
 		byReason[s.Reason] = append(byReason[s.Reason], s.Path)
-		waits := s.Reason == SkipOverLimit || s.Reason == SkipTooManyDeletions || strings.HasPrefix(s.Reason, SkipDeletionTooLarge+";")
+		waits := s.Reason == SkipOverLimit || s.Reason == SkipTooManyDeletions || readsOn(s.Reason)
 		if waits || s.used {
 			keep = append(keep, s.Path)
 		}
