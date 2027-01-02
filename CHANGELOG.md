@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.30.0](https://github.com/divmora/code-review-bot/compare/v0.29.0...v0.30.0) (2027-01-01)
+
+
+### Features
+
+* **review:** review very large changes in parts ([#175](https://github.com/divmora/code-review-bot/issues/175)) ([74aab6d](https://github.com/divmora/code-review-bot/commit/74aab6d7b196aabcc2fe9d2e0e582b96f8a25dba)), refs [#174](https://github.com/divmora/code-review-bot/issues/174)
+
 ## [0.29.0](https://github.com/divmora/code-review-bot/compare/v0.28.1...v0.29.0) (2026-12-30)
 
 
